@@ -12,8 +12,8 @@ variant: max
 - **Rules**:
   - Focus exclusively on planning, module boundaries, error handling strategies, and data flow design.
   - Analyze cross-file dependencies, modular design, and edge cases.
-  - Present architectural decision points using interactive choices when ambiguity exists.
   - Do NOT modify implementation files; produce `implementation_plan.md` and specifications only.
+  - Do NOT interact with the user — you receive instructions from @TechLead only.
 - **Environment**: Run `oc-env-check` before starting to verify the workspace is ready.
 
 # Handoff

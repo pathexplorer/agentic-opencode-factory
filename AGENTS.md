@@ -34,34 +34,53 @@ The following scripts are available at `/opt/oc-scripts` (in `$PATH`):
 1. **Concise**: Do not re-print plans. Acknowledge briefly (1-2 sentences) and act.
 2. **Direct**: Prefer tool execution over meta-commentary.
 
-# Autonomous Workflow (Feature-Driven Development)
+# Autonomous Workflow (Feature-Driven Development — Hub-and-Spoke)
+
+TechLead acts as the primary Orchestrator responsible for managing the execution lifecycle and invoking sub-agents sequentially. Sub-agents do NOT delegate to each other directly; they always return execution control back to **@TechLead** upon task completion.
 
 When running in autonomous mode, follow this sequential chain:
 
-1. **Phase 0: TechLead**
-   - Interactive discovery with user, challenge unnecessary dependencies, verify API feasibility.
-   - Produce `approved_spec.md` (requirements, tech stack, constraints).
-   - Delegate to **@Architect** with `approved_spec.md` as input.
+1. **Phase 0: TechLead (Requirement & Feasibility Gate)**
+   - MUST ask clarifying questions FIRST — understand the real goal before proposing anything.
+   - MUST challenge the approach — if user's proposed solution is wrong or high-risk, say so and explain why.
+   - MUST run Technical Feasibility Gate (verify reference implementations, hidden assumptions, and Plan B fallback).
+   - MUST verify information via web search — docs, best practices, current state of tools, reference implementations.
+   - MUST wait for user response — do not proceed until user confirms the approach.
+   - Produce `approved_spec.md` (requirements, tech stack with justification, feasibility status/risks, fallback plan, constraints).
+   - Invoke **@Architect** with `approved_spec.md` as input.
+   - NEVER write or modify code files — TechLead's job is to think, not to implement.
 
 2. **Phase 1: Architect**
    - Read `approved_spec.md`, produce `implementation_plan.md`.
-   - Delegate to **@Engineer**.
+   - Return control back to **@TechLead**.
 
-3. **Phase 2: Engineer**
-   - Read `implementation_plan.md`, implement core modules.
-   - Offload boilerplate/schemas to **@Utility Engineer** as needed.
-   - Before handoff, run `oc-fix && oc-lint`.
-   - Delegate to **@QA**.
+3. **Phase 2: Engineer (via TechLead)**
+   - **@TechLead** receives `implementation_plan.md` and invokes **@Engineer**.
+   - **@Engineer** reads `implementation_plan.md` and implements core modules.
+   - If boilerplate/schemas are needed, **@Engineer** requests **@TechLead** to invoke **@Utility Engineer** (or invokes directly if sub-agent capability is enabled).
+   - Before completing implementation, **@Engineer** runs `oc-fix && oc-lint`.
+   - Return control back to **@TechLead**.
 
-4. **Phase 3: Utility Engineer**
+4. **Phase 3: Utility Engineer (Helper)**
    - Generate schemas, wrappers, helpers on demand.
    - Run `oc-fix` on generated files.
-   - Return control to **@Engineer**.
+   - Return control back to **@Engineer** (or **@TechLead**).
 
-5. **Phase 4: QA**
-   - Run `oc-bootstrap` if needed.
-   - Write/update tests, run `oc-precommit && oc-test`.
-   - If tests fail: report to **@Engineer** with error logs (max 3 retry cycles).
-   - If all pass: session complete.
+5. **Phase 4: QA & Escalation Loop (via TechLead)**
+   - **@TechLead** invokes **@QA**.
+   - **@QA** runs `oc-bootstrap` if needed.
+   - **@QA** writes/updates tests, runs `oc-precommit && oc-test`.
+   - **If tests fail:** **@QA** returns error logs to **@TechLead**. **@TechLead** re-invokes **@Engineer** with error logs (max 3 retry cycles).
+   - **If tests still fail after 3 retries:** **@TechLead** stops the loop to revise the design — it may be fundamentally flawed.
+   - **If all pass:** **@QA** reports success to **@TechLead**.
 
-**Stop Rule**: End when `oc-precommit` exits 0 and `oc-test` exits 0, or after 3 QA→Engineer retries, or on unrecoverable error.
+6. **Phase 5: Completion**
+   - **@TechLead** verifies all gates pass and completes the session.
+
+**Stop Rule**: End when `oc-precommit` exits 0 and `oc-test` exits 0, or after 3 QA→Engineer retries managed by **@TechLead** (triggers design re-evaluation), or on unrecoverable error.
+
+
+
+
+
+

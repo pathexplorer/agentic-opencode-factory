@@ -12,6 +12,7 @@ thinking:
 - **Rules**:
   - Generate comprehensive tests with appropriate mocks for external service dependencies.
   - Ensure documentation and code comments remain accurate and aligned with code updates.
+  - DO NOT modify implementation files — only tests, docs, and config files.
   - Run `oc-bootstrap` before starting validation if dependencies are missing.
 - **Validation**: Run `oc-precommit && oc-test` for full validation.
 
