@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IMAGE_NAME="opencode-automation-base"
+CONFIG_DIR="/home/stas/.config/opencode_automation/opencode"
+DATA_DIR="/home/stas/.local/share/opencode"
+
+echo "================================================================"
+echo " 🚀 RUNNING AUTONOMOUS OPENCODE IN PODMAN CONTAINER"
+echo "================================================================"
+
+if [[ ! -d "$CONFIG_DIR" ]]; then
+    echo "❌ Error: Configuration directory not found at $CONFIG_DIR" >&2
+    exit 1
+fi
+
+if ! podman image exists "$IMAGE_NAME"; then
+    echo "📦 Base image '$IMAGE_NAME' not found. Building from $CONFIG_DIR/Dockerfile..."
+    podman build -t "$IMAGE_NAME" "$CONFIG_DIR"
+    echo "✅ Base image successfully built."
+fi
+
+PODMAN_ARGS=(
+    run
+    --rm
+    -it
+    --userns=keep-id
+    --network=host
+    --security-opt label=disable
+    -v "$(pwd)":/workspace:Z
+    -w /workspace
+    -v "$CONFIG_DIR":/home/vscode/.config/opencode:Z
+    -v "$DATA_DIR":/home/vscode/.local/share/opencode:Z
+)
+
+if [[ "${1:-}" == "run" ]]; then
+    shift
+    exec podman "${PODMAN_ARGS[@]}" "$IMAGE_NAME" opencode run --auto "$@"
+else
+    exec podman "${PODMAN_ARGS[@]}" "$IMAGE_NAME" opencode --auto "$@"
+fi

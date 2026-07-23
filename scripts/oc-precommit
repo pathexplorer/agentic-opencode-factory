@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+FAIL=0
+echo "=== OpenCode Pre-Commit Checks ==="
+
+echo "--- Checking for debug print() calls ---"
+DEBUG_PRINTS=$(grep -rn '^\s*print(' --include='*.py' . 2>/dev/null | grep -v '/test_' | grep -v '/tests/' | grep -v '_test.py' | grep -v '.venv/' | grep -v '__pycache__/' | grep -v 'node_modules/' || true)
+if [ -n "$DEBUG_PRINTS" ]; then
+    echo "[FAIL] Found print() calls in non-test files:"
+    echo "$DEBUG_PRINTS"
+    FAIL=1
+else
+    echo "[OK] No debug prints found"
+fi
+
+echo "--- Checking for hardcoded secrets ---"
+SECRETS=$(grep -rn -E '(password|secret|api_key|token)\s*=\s*["'"'"'][^"'"'"']{4,}["'"'"']' --include='*.py' . 2>/dev/null | grep -v '/test_' | grep -v '/tests/' | grep -v '_test.py' | grep -v '.env.example' | grep -v 'TODO' | grep -v 'FIXME' | grep -v '.venv/' | grep -v '__pycache__/' | grep -v 'node_modules/' || true)
+if [ -n "$SECRETS" ]; then
+    echo "[FAIL] Possible hardcoded secrets found:"
+    echo "$SECRETS"
+    FAIL=1
+else
+    echo "[OK] No hardcoded secrets detected"
+fi
+
+echo "--- Checking shebangs ---"
+BAD_SHEBANGS=$(grep -rn '^#!/' --include='*.py' . 2>/dev/null | grep -v '#!/usr/bin/env python3' | grep -v '#!/usr/bin/env bash' | grep -v '.venv/' | grep -v '__pycache__/' | grep -v 'node_modules/' || true)
+if [ -n "$BAD_SHEBANGS" ]; then
+    echo "[FAIL] Non-standard shebangs found:"
+    echo "$BAD_SHEBANGS"
+    FAIL=1
+else
+    echo "[OK] Shebangs OK"
+fi
+
+echo "--- Running lint ---"
+oc-lint || FAIL=1
+
+exit $FAIL

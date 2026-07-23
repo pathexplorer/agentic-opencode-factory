@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+FAIL=0
+echo "=== OpenCode Lint ==="
+
+run_ruff() {
+    if command -v ruff &>/dev/null; then
+        ruff check .
+    elif python3 -m ruff check . &>/dev/null 2>&1; then
+        python3 -m ruff check .
+    else
+        echo "[WARN] ruff not available, skipping"
+        return 0
+    fi
+}
+
+run_isort() {
+    if command -v isort &>/dev/null; then
+        isort --check-only .
+    elif python3 -m isort --check-only . &>/dev/null 2>&1; then
+        python3 -m isort --check-only .
+    else
+        echo "[WARN] isort not available, skipping"
+        return 0
+    fi
+}
+
+run_mypy() {
+    if command -v mypy &>/dev/null; then
+        mypy .
+    elif python3 -m mypy . &>/dev/null 2>&1; then
+        python3 -m mypy .
+    else
+        echo "[WARN] mypy not available, skipping"
+        return 0
+    fi
+}
+
+echo "--- ruff ---"
+run_ruff && echo "[OK] ruff passed" || { echo "[FAIL] ruff found issues"; FAIL=1; }
+
+echo "--- isort ---"
+run_isort && echo "[OK] isort passed" || { echo "[FAIL] isort found issues"; FAIL=1; }
+
+echo "--- mypy ---"
+run_mypy && echo "[OK] mypy passed" || { echo "[FAIL] mypy found issues"; FAIL=1; }
+
+exit $FAIL

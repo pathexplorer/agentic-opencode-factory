@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== OpenCode Environment Check ==="
+
+if command -v python3 &>/dev/null; then
+    PY_VER=$(python3 --version 2>&1 | awk '{print $2}')
+    echo "[OK] python3: $PY_VER"
+else
+    echo "[FAIL] python3 not found"
+    exit 1
+fi
+
+if command -v uv &>/dev/null; then
+    echo "[OK] uv: $(uv --version 2>&1)"
+else
+    echo "[FAIL] uv not found"
+    exit 1
+fi
+
+if [ -d /workspace ] && [ -w /workspace ]; then
+    DISK=$(df -h /workspace 2>/dev/null | tail -1 | awk '{print $4}')
+    echo "[OK] /workspace: writable, available: ${DISK:-unknown}"
+else
+    echo "[WARN] /workspace: not writable or missing"
+fi
+
+for tool in pytest ruff isort mypy; do
+    if command -v "$tool" &>/dev/null; then
+        echo "[OK] $tool: available"
+    elif python3 -m "$tool" --version &>/dev/null 2>&1; then
+        echo "[OK] $tool: available (via python3 -m)"
+    else
+        echo "[INFO] $tool: not installed"
+    fi
+done
+
+echo "=== Environment OK ==="

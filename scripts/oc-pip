@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if command -v uv &>/dev/null; then
+    exec uv pip install --no-cache-dir "$@"
+else
+    exec python3 -m pip install --no-cache-dir "$@"
+fi

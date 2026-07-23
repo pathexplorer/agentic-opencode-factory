@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== OpenCode Auto-Fix ==="
+
+if command -v ruff &>/dev/null; then
+    ruff check --fix . && echo "[OK] ruff fixes applied"
+elif python3 -m ruff check --fix . &>/dev/null 2>&1; then
+    echo "[OK] ruff fixes applied (via python3 -m)"
+else
+    echo "[WARN] ruff not available, skipping"
+fi
+
+if command -v isort &>/dev/null; then
+    isort . && echo "[OK] isort imports sorted"
+elif python3 -m isort . &>/dev/null 2>&1; then
+    echo "[OK] isort imports sorted (via python3 -m)"
+else
+    echo "[WARN] isort not available, skipping"
+fi
+
+echo "=== Auto-fix complete ==="

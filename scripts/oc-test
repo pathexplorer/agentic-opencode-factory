@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+COV_THRESHOLD="${OC_COV_THRESHOLD:-70}"
+
+echo "=== OpenCode Test Suite (coverage >= ${COV_THRESHOLD}%) ==="
+
+PYTEST_ARGS=(
+    --tb=short
+    --cov=.
+    --cov-report=term
+    --cov-report=html:.coverage_html
+    --cov-fail-under="$COV_THRESHOLD"
+)
+
+if [ -d tests ]; then
+    pytest "${PYTEST_ARGS[@]}" tests/ "$@"
+elif [ -d test ]; then
+    pytest "${PYTEST_ARGS[@]}" test/ "$@"
+elif compgen -G "test_*.py" > /dev/null 2>&1 || compgen -G "*_test.py" > /dev/null 2>&1; then
+    pytest "${PYTEST_ARGS[@]}" "$@"
+else
+    echo "[WARN] No test directory or test files found, running pytest collection"
+    pytest --collect-only . 2>/dev/null && pytest "${PYTEST_ARGS[@]}" . "$@" || {
+        echo "[FAIL] No tests to run"
+        exit 1
+    }
+fi
+
+EXIT=$?
+if [ $EXIT -eq 0 ]; then
+    echo "=== All tests passed ==="
+else
+    echo "=== Tests FAILED (exit code: $EXIT) ==="
+fi
+exit $EXIT

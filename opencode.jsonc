@@ -1,0 +1,46 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "mistral": {
+      "options": {
+        "setCacheKey": true
+      }
+    },
+    "deepseek": {
+      "models": {
+        "deepseek-v4-pro": {
+          "options": {
+            "reasoningEffort": "max",
+            "thinking": { "type": "enabled" }
+          }
+        }
+      }
+    }
+  },
+  "default_agent": "Architect",
+  "agent": {
+    "Architect": {
+      "mode": "primary",
+      "variant": "max",
+      "request": {
+        "body": {
+          "reasoningEffort": "max"
+        }
+      }
+    },
+    "Engineer": {
+      "variant": "max",
+      "request": {
+        "body": {
+          "reasoningEffort": "max"
+        }
+      }
+    }
+  },
+  "instructions": ["AGENTS.md"],
+  "tool_output": {
+    "max_bytes": 1000000,
+    "max_lines": 20000
+  },
+  "autoupdate": false
+}
