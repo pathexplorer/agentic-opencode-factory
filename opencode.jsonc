@@ -17,9 +17,9 @@
       }
     }
   },
-  "default_agent": "Architect",
+  "default_agent": "TechLead",
   "agent": {
-    "Architect": {
+   "TechLead": {
       "mode": "primary",
       "variant": "max",
       "request": {
@@ -28,7 +28,35 @@
         }
       }
     },
+    "Architect": {
+      "mode": "subagent",
+      "variant": "max",
+      "request": {
+        "body": {
+          "reasoningEffort": "max"
+        }
+      }
+    },
     "Engineer": {
+      "mode": "subagent",
+      "variant": "max",
+      "request": {
+        "body": {
+          "reasoningEffort": "max"
+        }
+      }
+    },
+    "Utility Engineer": {
+      "mode": "subagent",
+      "variant": "max",
+      "request": {
+        "body": {
+          "reasoningEffort": "max"
+        }
+      }
+    },
+    "QA": {
+      "mode": "subagent",
       "variant": "max",
       "request": {
         "body": {

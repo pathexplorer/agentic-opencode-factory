@@ -38,22 +38,27 @@ The following scripts are available at `/opt/oc-scripts` (in `$PATH`):
 
 When running in autonomous mode, follow this sequential chain:
 
-1. **Phase 1: Architect**
-   - Analyze requirements, produce `implementation_plan.md`.
+1. **Phase 0: TechLead**
+   - Interactive discovery with user, challenge unnecessary dependencies, verify API feasibility.
+   - Produce `approved_spec.md` (requirements, tech stack, constraints).
+   - Delegate to **@Architect** with `approved_spec.md` as input.
+
+2. **Phase 1: Architect**
+   - Read `approved_spec.md`, produce `implementation_plan.md`.
    - Delegate to **@Engineer**.
 
-2. **Phase 2: Engineer**
+3. **Phase 2: Engineer**
    - Read `implementation_plan.md`, implement core modules.
    - Offload boilerplate/schemas to **@Utility Engineer** as needed.
    - Before handoff, run `oc-fix && oc-lint`.
    - Delegate to **@QA**.
 
-3. **Phase 3: Utility Engineer**
+4. **Phase 3: Utility Engineer**
    - Generate schemas, wrappers, helpers on demand.
    - Run `oc-fix` on generated files.
    - Return control to **@Engineer**.
 
-4. **Phase 4: QA**
+5. **Phase 4: QA**
    - Run `oc-bootstrap` if needed.
    - Write/update tests, run `oc-precommit && oc-test`.
    - If tests fail: report to **@Engineer** with error logs (max 3 retry cycles).
