@@ -2,8 +2,10 @@
 set -euo pipefail
 
 IMAGE_NAME="opencode-automation-base"
-CONFIG_DIR="/home/stas/.config/opencode_automation/opencode"
-DATA_DIR="/home/stas/.local/share/opencode"
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+DATA_DIR="${OPENCODE_DATA_DIR:-$HOME/.local/share/opencode}"
 
 echo "================================================================"
 echo " 🚀 RUNNING AUTONOMOUS OPENCODE IN PODMAN CONTAINER"
@@ -11,6 +13,7 @@ echo "================================================================"
 
 if [[ ! -d "$CONFIG_DIR" ]]; then
     echo "❌ Error: Configuration directory not found at $CONFIG_DIR" >&2
+    echo "   Set OPENCODE_CONFIG_DIR to override." >&2
     exit 1
 fi
 

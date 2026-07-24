@@ -2,38 +2,100 @@
 
 A self-contained OpenCode configuration that doubles as a git repository. Clone it once — get a fully autonomous multi-agent coding environment with containerized execution, lint pipelines, and a hub-and-spoke agent workflow.
 
+Everything runs inside a Podman container. No language toolchains, no npm, no pip — just Podman and git on the host.
+
+## Prerequisites
+
+The container reuses your host's OpenCode data directory (`~/.local/share/opencode`) as the **source of truth for API keys and credentials**.
+
+**Scenario A (Recommended): Install OpenCode on the host**
+
+```bash
+# Install opencode CLI on the host
+curl -fsSL https://opencode.ai/install.sh | bash
+
+# Set up your API keys once
+opencode config
+
+# Verify
+opencode --version
+```
+
+Your credentials are usable both on the host and inside the container — no duplication.
+
+**Scenario B: No host OpenCode**
+
+You can skip the host install, but you will need to re-enter API keys **inside each container session** (the container runs with `--rm`, so nothing persists). Not recommended.
+
 ## Quick Start
 
 ```bash
-git clone <this-repo> ~/.config/opencode_automation/opencode
-cd <your-project>
-~/.config/opencode_automation/opencode/bin/autoopencode
+# 1. Clone anywhere
+git clone https://github.com/anomalyco/opencode-factory ~/path/to/opencode-factory
+
+# 2. Optional: add to PATH for convenience
+echo 'export PATH="$PATH:$HOME/path/to/opencode-factory/bin"' >> ~/.bashrc
+source ~/.bashrc
+
+# 3. Navigate to your project and run
+cd ~/my-project
+autoopencode
 ```
 
-That's it. The script builds the container image (if needed), mounts your workspace, and launches OpenCode in autonomous mode.
+The first run builds the container image (one-time ~2GB download). Subsequent runs launch instantly.
+
+### Usage modes
+
+```bash
+autoopencode              # Interactive mode (opencode --auto)
+autoopencode run          # Non-interactive mode (opencode run --auto)
+autoopencode run "task"   # Pass a task directly
+```
+
+## How It Works
+
+```
+ Host machine                          Container (--rm)
+ ┌──────────────────────────────┐     ┌──────────────────────────────┐
+ │                              │     │                              │
+ │  ~/path/to/opencode-factory  │────▶│  /home/vscode/.config/opencode│
+ │  (config, agents, scripts)   │     │                              │
+ │                              │     │                              │
+ │  ~/.local/share/opencode     │────▶│  /home/vscode/.local/share/  │
+ │  (API keys, DB, MCP servers) │     │  opencode                    │
+ │                              │     │                              │
+ │  $(pwd) — your project       │────▶│  /workspace                  │
+ │                              │     │                              │
+ │                              │     │  opencode CLI + python + node│
+ │                              │     │  + uv + oc-* scripts         │
+ └──────────────────────────────┘     └──────────────────────────────┘
+```
+
+Three volumes are mounted:
+
+| Host path | Container path | Purpose |
+|---|---|---|
+| This repo clone | `/home/vscode/.config/opencode` | Agents, models, scripts, AGENTS.md |
+| `~/.local/share/opencode` | `/home/vscode/.local/share/opencode` | **Credentials**. API keys, MCP server configs, session state |
+| `$(pwd)` | `/workspace` | Your project code |
+
+The container is ephemeral (`--rm`). Only your host project files and OpenCode data persist.
 
 ## System Requirements
 
-- **OS**: Linux (tested on Kubuntu 26.04)
-- **Podman**: Container runtime (not Docker)
+- **Podman**: Container runtime (Docker not tested; `--userns=keep-id` is Podman-specific)
 - **bash**: All scripts are bash-based
 - **Git**: For cloning the repository
-- **Disk space**: ~2GB for container image + workspace
+- **Disk space**: ~2 GB for the container image
+- **OpenCode on host** (recommended): For API key setup. See [Prerequisites](#prerequisites).
 
 ## Platform Support
 
-**Linux**: Fully supported. The project is designed and tested on Linux.
+**Linux**: Fully supported. Tested on Kubuntu 26.04.
 
-**macOS**: Not supported in current state. While Podman runs on macOS via `podman machine`, the entry script uses Linux-specific features (`--userns=keep-id`) and hardcoded paths. Would require modifications to work.
+**macOS**: Not supported. While Podman runs on macOS via `podman machine`, the entry script uses Linux-specific features (`--userns=keep-id`). Would require modifications.
 
-**Windows**: Not supported. Requires WSL2 or similar Linux environment. Native Windows is not compatible with the bash-based toolchain.
-
-## What Is This
-
-This directory serves two purposes:
-
-1. **OpenCode configuration** — agents, models, plugins, and instructions (`opencode.jsonc`, `agents/`, `AGENTS.md`).
-2. **Code factory** — a git repo that ships a Dockerfile, utility scripts, and an entry point (`bin/autoopencode`) so the entire environment is reproducible from a single clone.
+**Windows**: Not supported. Requires WSL2.
 
 ## Repository Structure
 
@@ -49,7 +111,7 @@ This directory serves two purposes:
 │   ├── QA.md              # Tests, docs, validation
 │   └── Utility Engineer.md # Boilerplate, schemas, helpers
 ├── bin/
-│   └── autoopencode       # Entry point: builds image & launches opencode in container
+│   └── autoopencode       # Entry point: auto-detects its location, builds image, launches opencode
 ├── scripts/
 │   ├── oc-env-check       # Verify Python, uv, disk space, workspace
 │   ├── oc-bootstrap       # Create .venv, install dev dependencies
@@ -92,7 +154,7 @@ User → TechLead → Architect → TechLead → Engineer → TechLead → QA �
 
 ## Container Scripts
 
-All scripts are available at `/opt/oc-scripts` inside the container (added to `$PATH`).
+All scripts are available at `/opt/oc-scripts` inside the container (in `$PATH`).
 
 | Script | Purpose |
 |---|---|
@@ -103,6 +165,22 @@ All scripts are available at `/opt/oc-scripts` inside the container (added to `$
 | `oc-test` | Run pytest with coverage (default threshold: 70%) |
 | `oc-precommit` | Full gate: debug prints, secrets scan, shebangs, lint |
 | `oc-pip` | Safe pip install wrapper (always adds `--no-cache-dir`) |
+
+## Customisation
+
+`autoopencode` auto-detects its own location — the repo can be cloned anywhere. You can override paths via environment variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `OPENCODE_CONFIG_DIR` | Auto-detected from script location | Path to this repo clone |
+| `OPENCODE_DATA_DIR` | `~/.local/share/opencode` | Host OpenCode data directory |
+
+```bash
+# Example: custom data directory
+OPENCODE_DATA_DIR=/some/other/path autoopencode
+```
+
+To change the container image name, set the `IMAGE_NAME` variable in the script.
 
 ## Fabric Test: TechLead Feasibility Gate Demo
 
