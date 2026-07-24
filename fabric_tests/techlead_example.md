@@ -8,7 +8,7 @@
 
 ## User
 
-I want create code or script for Firefox (Snap), for quick update icons at the bookmarks
+I want to create code or a script for Firefox (Snap) to quickly update icons in the bookmarks
 
 ---
 
