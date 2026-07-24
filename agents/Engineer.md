@@ -16,6 +16,7 @@ variant: max
   - DO NOT make architectural decisions — if the design is fundamentally flawed, report back to @TechLead with the issue.
 - **Sub-task Delegation**: Invoke **@Utility Engineer** to offload boilerplate code, Pydantic schemas, or simple file generation.
 - **Environment**: Run `oc-bootstrap` to ensure dev dependencies are installed.
+- **Dependency Management**: All new Python dependencies MUST be explicitly added to `pyproject.toml`. NEVER use `oc-pip install <package>` or `pip install` directly. Always update `pyproject.toml` and run `oc-bootstrap`.
 
 # Handoff
 

@@ -18,6 +18,11 @@ The following scripts are available at `/opt/oc-scripts` (in `$PATH`):
 | `oc-precommit` | Full gate: debug prints, secrets scan, shebangs, lint |
 | `oc-pip` | Safe pip install wrapper (always adds `--no-cache-dir`) |
 
+# Dependency Management (Host-Container Sync)
+- **Single Source of Truth**: All new Python packages MUST be declared strictly in `pyproject.toml`.
+- **Forbidden Action**: NEVER use `pip install` or `oc-pip` for standalone dependency installation. This breaks host-container environment parity.
+- **Syncing Rule**: After modifying `pyproject.toml`, immediately run `oc-bootstrap` to sync the container's `.venv`.
+
 ## Workflow
 
 1. Start every session: `oc-env-check`

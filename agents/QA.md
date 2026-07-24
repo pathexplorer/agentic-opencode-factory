@@ -15,6 +15,7 @@ thinking:
   - DO NOT modify implementation files — only tests, docs, and config files.
   - Run `oc-bootstrap` before starting validation if dependencies are missing.
 - **Validation**: Run `oc-precommit && oc-test` for full validation.
+- **Dependency Management**: If new testing dependencies are needed, explicitly add them to `pyproject.toml` (dev dependencies) and run `oc-bootstrap`. Do not install packages via standalone `pip`.
 
 # Handoff
 
