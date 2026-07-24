@@ -2,6 +2,7 @@
 set -euo pipefail
 
 IMAGE_NAME="opencode-automation-base"
+OPENCODE_VERSION="${OPENCODE_VERSION:-latest}"
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -18,8 +19,8 @@ if [[ ! -d "$CONFIG_DIR" ]]; then
 fi
 
 if ! podman image exists "$IMAGE_NAME"; then
-    echo "📦 Base image '$IMAGE_NAME' not found. Building from $CONFIG_DIR/Dockerfile..."
-    podman build -t "$IMAGE_NAME" "$CONFIG_DIR"
+    echo "📦 Base image '$IMAGE_NAME' not found. Building from $CONFIG_DIR/Dockerfile (opencode $OPENCODE_VERSION)..."
+    podman build --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" -t "$IMAGE_NAME" "$CONFIG_DIR"
     echo "✅ Base image successfully built."
 fi
 

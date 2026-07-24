@@ -14,7 +14,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # opencode CLI
-RUN OPENCODE_VERSION="v1.18.4" \
+ARG OPENCODE_VERSION=latest
+RUN if [ "$OPENCODE_VERSION" = "latest" ]; then \
+        OPENCODE_VERSION=$(curl -s https://api.github.com/repos/anomalyco/opencode/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p'); \
+        echo "Resolved latest: $OPENCODE_VERSION"; \
+    fi \
     && ARCH=$(uname -m) \
     && case "$ARCH" in \
          x86_64)  ASSET="opencode-linux-x64.tar.gz" ;; \
