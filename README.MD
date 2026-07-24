@@ -12,6 +12,22 @@ cd <your-project>
 
 That's it. The script builds the container image (if needed), mounts your workspace, and launches OpenCode in autonomous mode.
 
+## System Requirements
+
+- **OS**: Linux (tested on Kubuntu 26.04)
+- **Podman**: Container runtime (not Docker)
+- **bash**: All scripts are bash-based
+- **Git**: For cloning the repository
+- **Disk space**: ~2GB for container image + workspace
+
+## Platform Support
+
+**Linux**: Fully supported. The project is designed and tested on Linux.
+
+**macOS**: Not supported in current state. While Podman runs on macOS via `podman machine`, the entry script uses Linux-specific features (`--userns=keep-id`) and hardcoded paths. Would require modifications to work.
+
+**Windows**: Not supported. Requires WSL2 or similar Linux environment. Native Windows is not compatible with the bash-based toolchain.
+
 ## What Is This
 
 This directory serves two purposes:
