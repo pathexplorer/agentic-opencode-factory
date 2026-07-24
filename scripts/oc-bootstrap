@@ -4,44 +4,42 @@ set -euo pipefail
 echo "=== Bootstrapping development environment ==="
 
 if [ -f pyproject.toml ]; then
-    echo "[INFO] Found pyproject.toml"
-    if [ ! -d .venv ]; then
-        python3 -m venv .venv
-        echo "[OK] Created .venv"
+    echo "[INFO] Found pyproject.toml. Enforcing strict uv sync..."
+
+    # Автоматично і легально реєструємо необхідні утиліти як dev-залежності.
+    # Якщо вони вже є, uv просто пропустить цей крок (це працює миттєво).
+    if command -v uv &>/dev/null; then
+        echo "[INFO] Ensuring essential dev tools are in pyproject.toml..."
+        uv add --dev pytest pytest-cov ruff isort mypy 2>/dev/null || true
+
+        # Створює або оновлює .venv відповідно до pyproject.toml та uv.lock
+        uv sync --all-extras --dev
+    else
+        echo "[FAIL] uv is required for pyproject.toml synchronization"
+        exit 1
     fi
     source .venv/bin/activate
-    uv pip install --no-cache-dir -e ".[dev,test]" 2>/dev/null || \
-    uv pip install --no-cache-dir -e ".[dev]" 2>/dev/null || \
-    uv pip install --no-cache-dir -e "." 2>/dev/null || \
-    echo "[WARN] Could not install from pyproject.toml"
+
 elif [ -f requirements.txt ]; then
     echo "[INFO] Found requirements.txt"
-    if [ ! -d .venv ]; then
-        python3 -m venv .venv
-        echo "[OK] Created .venv"
-    fi
+    uv venv .venv
     source .venv/bin/activate
     uv pip install --no-cache-dir -r requirements.txt
+    # Фолбек для legacy проектів: встановлюємо "мовчки", бо requirements не підтримує dev-секції
+    uv pip install --no-cache-dir pytest pytest-cov ruff isort mypy 2>/dev/null || true
+
 elif [ -f requirements-dev.txt ]; then
     echo "[INFO] Found requirements-dev.txt"
-    if [ ! -d .venv ]; then
-        python3 -m venv .venv
-        echo "[OK] Created .venv"
-    fi
+    uv venv .venv
     source .venv/bin/activate
     uv pip install --no-cache-dir -r requirements-dev.txt
-else
-    if [ ! -d .venv ]; then
-        python3 -m venv .venv
-        echo "[OK] Created .venv"
-    fi
-    source .venv/bin/activate
-fi
-
-if command -v uv &>/dev/null; then
     uv pip install --no-cache-dir pytest pytest-cov ruff isort mypy 2>/dev/null || true
-elif command -v pip &>/dev/null; then
-    pip install --no-cache-dir pytest pytest-cov ruff isort mypy 2>/dev/null || true
+
+else
+    echo "[INFO] No dependency file found. Creating empty venv..."
+    uv venv .venv
+    source .venv/bin/activate
+    uv pip install --no-cache-dir pytest pytest-cov ruff isort mypy 2>/dev/null || true
 fi
 
 echo "=== Bootstrap complete ==="

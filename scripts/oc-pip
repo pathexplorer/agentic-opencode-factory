@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if command -v uv &>/dev/null; then
+
+# Розумний перехоплювач для уникнення "примарних залежностей"
+if [ -f pyproject.toml ] && command -v uv &>/dev/null; then
+    echo "[INFO] pyproject.toml detected. Intercepting to use 'uv add'..."
+
+    NEW_ARGS=()
+    for arg in "$@"; do
+        # Відкидаємо непотрібні для uv add аргументи, які агенти можуть передати
+        if [[ "$arg" != "install" && "$arg" != "--no-cache-dir" && "$arg" != "-U" ]]; then
+            NEW_ARGS+=("$arg")
+        fi
+    done
+
+    echo "[EXEC] uv add ${NEW_ARGS[*]}"
+    exec uv add "${NEW_ARGS[@]}"
+
+elif command -v uv &>/dev/null; then
     exec uv pip install --no-cache-dir "$@"
 else
     exec python3 -m pip install --no-cache-dir "$@"

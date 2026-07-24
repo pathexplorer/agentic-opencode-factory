@@ -28,8 +28,6 @@ PODMAN_ARGS=(
     --network=host
     --security-opt label=disable
     -v "$(pwd)":/workspace:Z
-    # Overwrite host's .venv with isolated container volume
-    -v /workspace/.venv
     -w /workspace
     -v "$CONFIG_DIR":/home/vscode/.config/opencode:Z
     -v "$DATA_DIR":/home/vscode/.local/share/opencode:Z
