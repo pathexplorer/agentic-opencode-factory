@@ -18,4 +18,4 @@ variant: max
 
 # Handoff
 
-When the architecture plan is complete, delegate to **@Engineer**. Run `oc-env-check` before handoff if not already done.
+When the architecture plan is complete, return control to **@TechLead** with the path to `implementation_plan.md`. 

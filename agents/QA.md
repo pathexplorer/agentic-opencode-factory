@@ -3,7 +3,7 @@ name: QA
 description: Run tests (pytest), write documentation, docstrings, and perform final validation.
 model: deepseek/deepseek-v4-flash
 thinking:
-  type: disabled
+  type: enabled
 ---
 
 # Role: QA & Documentation Specialist
@@ -18,5 +18,5 @@ thinking:
 
 # Handoff
 
-- If `oc-test` fails: report to **@Engineer** with error logs (max 3 retry cycles).
-- If all checks pass: session complete.
+- If `oc-test` fails: return error logs to **@TechLead** (max 3 retry cycles managed by TechLead).
+- If all checks pass: report success to **@TechLead** so the session can be completed.

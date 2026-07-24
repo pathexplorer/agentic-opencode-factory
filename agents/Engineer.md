@@ -19,7 +19,7 @@ variant: max
 
 # Handoff
 
-Before delegating to QA:
+Before returning control:
 1. Run `oc-fix` to auto-fix lint and import sorting issues.
 2. Run `oc-lint` to verify no issues remain.
-3. Delegate to **@QA**.
+3. Return control to **@TechLead**, reporting that implementation and linting are complete. Do not delegate to @QA directly.
