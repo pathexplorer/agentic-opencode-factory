@@ -1,5 +1,7 @@
 # OpenCode Code Factory
 
+![factory](cover.webp)
+
 A self-contained OpenCode configuration that doubles as a git repository. Clone it once — get a fully autonomous multi-agent coding environment with containerized execution, lint pipelines, and a hub-and-spoke agent workflow.
 
 Everything runs inside a Podman container. No language toolchains, no npm, no pip — just Podman and git on the host.
