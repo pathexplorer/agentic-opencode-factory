@@ -29,7 +29,7 @@ PODMAN_ARGS=(
     --rm
     -it
     --userns=keep-id
-    --network=host
+    --network=bridge
     --security-opt label=disable
     -v "$(pwd)":/workspace:Z
     -w /workspace

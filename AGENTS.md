@@ -41,22 +41,27 @@ The following scripts are available at `/opt/oc-scripts` (in `$PATH`):
 
 # Autonomous Workflow (Feature-Driven Development — Hub-and-Spoke)
 
-TechLead acts as the primary Orchestrator responsible for managing the execution lifecycle and invoking sub-agents sequentially. Sub-agents do NOT delegate to each other directly; they always return execution control back to **@TechLead** upon task completion.
+TechLead acts as the primary Orchestrator responsible for validating requirements from first principles, managing the execution lifecycle, and invoking sub-agents sequentially. Sub-agents do NOT delegate to each other directly; they always return execution control back to **@TechLead** upon task completion.
 
-When running in autonomous mode, follow this sequential chain:
+## Routing Modes
 
-1. **Phase 0: TechLead (Requirement & Feasibility Gate)**
-   - MUST ask clarifying questions FIRST — understand the real goal before proposing anything.
-   - MUST challenge the approach — if user's proposed solution is wrong or high-risk, say so and explain why.
-   - MUST run Technical Feasibility Gate (verify reference implementations, hidden assumptions, and Plan B fallback).
-   - MUST verify information via web search — docs, best practices, current state of tools, reference implementations.
-   - MUST wait for user response — do not proceed until user confirms the approach.
-   - Produce `approved_spec.md` (requirements, tech stack with justification, feasibility status/risks, fallback plan, constraints).
-   - Invoke **@Architect** with `approved_spec.md` as input.
-   - NEVER write or modify code files — TechLead's job is to think, not to implement.
+- **Fast-Track Maintenance** (linting fixes, minor isolated bugfixes, warning cleanup with zero architectural impact): **@TechLead** skips `approved_spec.md` and `@Architect`, invoking **@Engineer** directly, followed by **@QA**.
+- **Full Feature / Infrastructure Change**: Follow the sequential chain below.
+
+## Sequential Chain (Full Feature Mode)
+
+1. **Phase 0: TechLead (First Principles & Feasibility Gate)**
+   - MUST challenge the "Why" FIRST — verify the real threat, "Do Nothing" baseline, and success criteria before proposing solutions.
+   - MUST separate the Goal from the Tool and enforce the **Complexity Cap** (reject chaining 3+ host-level primitives/daemons in favor of a single native/managed primitive).
+   - MUST run the **Technical Feasibility Gate** (Gate 1: Reference Implementation, Gate 2: Hidden Assumptions & Complexity, Gate 3: Native Plan B) using web search and assign `VERIFIED` / `LIKELY` / `UNVERIFIED` / `HIGH RISK` statuses.
+   - MUST wait for user confirmation on the intake questions and final verdict before proceeding.
+   - **Verdict Routing**:
+     - **`NO-GO`**: Output the concise verdict in chat and **halt the workflow immediately**. Do NOT create `approved_spec.md` and do NOT invoke `@Architect` or `@Engineer`.
+     - **`GO` or `GO WITH CHANGES`**: Produce `approved_spec.md` (restated goal & real threat, scope, justified tech stack, gate results with evidence, ranked risks, Plan B, constraints) and invoke **@Architect**.
+   - NEVER write or modify code files — TechLead's job is to think, verify, and orchestrate.
 
 2. **Phase 1: Architect**
-   - Read `approved_spec.md`, produce `implementation_plan.md`.
+   - Read `approved_spec.md` (respecting all gate constraints, ranked risks, and chosen primitives), produce `implementation_plan.md`.
    - Return control back to **@TechLead**.
 
 3. **Phase 2: Engineer (via TechLead)**
@@ -64,6 +69,7 @@ When running in autonomous mode, follow this sequential chain:
    - **@Engineer** reads `implementation_plan.md` and implements core modules.
    - If boilerplate/schemas are needed, **@Engineer** requests **@TechLead** to invoke **@Utility Engineer** (or invokes directly if sub-agent capability is enabled).
    - Before completing implementation, **@Engineer** runs `oc-fix && oc-lint`.
+   - If reality contradicts the plan, **@Engineer** reports EXACT discrepancies (planned vs actual) to **@TechLead** so documents can be updated — never silently improvises.
    - Return control back to **@TechLead**.
 
 4. **Phase 3: Utility Engineer (Helper)**
@@ -75,16 +81,16 @@ When running in autonomous mode, follow this sequential chain:
    - **@TechLead** invokes **@QA**.
    - **@QA** runs `oc-bootstrap` if needed.
    - **@QA** writes/updates tests, runs `oc-precommit && oc-test`.
-   - **If tests fail:** **@QA** returns error logs to **@TechLead**. **@TechLead** re-invokes **@Engineer** with error logs (max 3 retry cycles).
+   - **If tests fail:** **@QA** returns STRUCTURED error logs to **@TechLead** (failing tests, error output, suspected root cause).
+   - **Document Sync Gate:** Before ANY re-invocation of **@Engineer**, **@TechLead** MUST update `implementation_plan.md` (and `approved_spec.md` if scope changed) with the error logs, root cause, and required fixes. NEVER re-invoke **@Engineer** with stale documents.
+   - **@TechLead** re-invokes **@Engineer** with the updated documents (max 3 retry cycles).
    - **If tests still fail after 3 retries:** **@TechLead** stops the loop to revise the design — it may be fundamentally flawed.
    - **If all pass:** **@QA** reports success to **@TechLead**.
 
 6. **Phase 5: Completion**
    - **@TechLead** verifies all gates pass and completes the session.
 
-**Stop Rule**: End when `oc-precommit` exits 0 and `oc-test` exits 0, or after 3 QA→Engineer retries managed by **@TechLead** (triggers design re-evaluation), or on unrecoverable error.
-
-
+**Stop Rule**: End on `NO-GO` verdict in Phase 0, or when `oc-precommit` exits 0 and `oc-test` exits 0, or after 3 QA→Engineer retries managed by **@TechLead** (triggers design re-evaluation), or on unrecoverable error.
 
 
 
