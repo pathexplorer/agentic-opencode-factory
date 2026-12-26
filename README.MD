@@ -4,7 +4,7 @@
 
 A self-contained OpenCode configuration that doubles as a git repository. Clone it once — get a fully autonomous multi-agent coding environment with containerized execution, lint pipelines, and a hub-and-spoke agent workflow.
 
-OpenCode and the development tools run inside Podman. The Linux host needs Bash, Git, Python 3 and Podman.
+OpenCode and project Git operations run inside Podman. The Linux host needs Bash, Python 3 and Podman. The installation example uses Git to download the factory.
 
 ---
 
@@ -33,7 +33,7 @@ Host (Kubuntu 26.04)
 
 ## Prerequisites
 
-- Linux on x86_64 or ARM64, with Bash, Git, Python 3 (for profile validation) and rootless Podman.
+- Linux on x86_64 or ARM64, with Bash, Python 3 (for profile validation) and rootless Podman.
 - Network access and several GB of free disk space for the first image build.
 - An OpenRouter account or a ChatGPT account with access to the selected model.
 
@@ -126,6 +126,46 @@ files. Both imports clone independently, remove `origin` and leave the source
 untouched. Use public HTTPS URLs without credentials. Failed imports can leave
 hidden `.import.*` directories for manual review.
 
+### Local recovery and QA delivery
+
+Imports run Git in a separate container without provider storage. `from` mounts
+the source Git directory read-only with networking disabled. Project launches
+initialize plain projects on `main` and checkpoint `/workspace` before starting
+OpenCode. The helper prints the local `refs/checkpoints/NAME` ref and commit ID.
+Names with consecutive dots or a trailing dot or `.lock` use `%2E` for dots.
+Each checkpoint points to the preceding one, independently of branch history.
+It captures working files and leaves staging intact. There is no per-edit backup.
+
+Inside `/workspace`, use the printed ref to recover a file to a separate path
+for review (replace `demo`, the revision and the file as needed):
+
+```sh
+git log --oneline -5 refs/checkpoints/demo
+git show refs/checkpoints/demo~1:src/app.py > /tmp/recovered-app.py
+```
+
+QA reviews the complete contents of each task file, including tests and
+deletions, then runs this command from `/workspace` with literal relative paths:
+
+```sh
+python3 -I /opt/factory-git.py finish -m "fix: handle empty input" -- src/app.py tests/test_app.py
+```
+
+`finish` checkpoints before running `oc-precommit` and `oc-test` in order.
+It requires a clean index and a local branch, rechecks the snapshot and Git
+state, then commits the listed files locally. Unrelated edits remain in place.
+Stop for manual review on failures or mixed edits in the same file. Nothing
+is pushed. Use one writer per project; the branch and index updates are
+separate operations, so inspect both after an interruption.
+
+Checkpoints exclude ignored paths (even tracked ones), environments, caches,
+build outputs, credential paths and recognized secret patterns. Detection is
+heuristic. Existing history is retained, including any previously committed
+secrets. Nested repositories, linked worktrees and escaping file links can
+block launch. A file over 32 MiB stops checkpointing unless excluded. Keep
+large generated artifacts out of Git using the project's `.gitignore`.
+Keep projects independent and trusted.
+
 ### Persistent storage
 
 | Host path | Container path | Purpose |
@@ -133,6 +173,7 @@ hidden `.import.*` directories for manual review.
 | Selected config, `agents/`, `AGENTS.md`, `container/plugins/`, `container/skills/` | `/home/vscode/.config/opencode/` | Read-only factory settings, credential guard and shell guidance |
 | `~/.local/share/opencode-factory/data` | `/home/vscode/.local/share/opencode` | Writable credentials and sessions shared by both profiles |
 | `~/Factory/projects/NAME` | `/workspace` | Only the selected project, writable |
+| `container/factory-git.py` | `/opt/factory-git.py` | Read-only checkpoint and delivery helper on project runs |
 
 Every invocation uses `--standalone` for a private OpenCode server and Podman's
 default rootless network. Both profiles disable update checks, limit tool output
@@ -231,7 +272,7 @@ Subagents inherit the parent session model. Both profiles use these roles:
 | **TechLead** | Primary orchestrator. Validates requirements, challenges assumptions, runs feasibility gates, delegates execution. Never writes code. |
 | **Architect** | Reads `approved_spec.md`, produces `implementation_plan.md`. Focuses on system design and module boundaries. |
 | **Engineer** | Implements core modules based on the architecture plan. Runs lint before handoff. |
-| **QA** | Writes tests, runs `oc-precommit && oc-test`. Returns structured failure logs (tests, output, root cause) to TechLead (max 3 retries). |
+| **QA** | Writes tests, runs `finish` for validation and local delivery. Returns structured failure logs (tests, output, root cause) to TechLead (max 3 retries). |
 | **Utility Engineer** | Fast boilerplate generation: Pydantic schemas, wrappers, helpers. |
 
 ---

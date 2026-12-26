@@ -21,20 +21,26 @@ with open(os.environ["HOME"] + "/calls", "a") as log:
 if args[0] == os.getenv("FAIL"):
     print("fake-secret", file=sys.stderr)
     sys.exit(1)
+if args[0] == "run" and args[-2] == "import":
+    for i, arg in enumerate(args):
+        if arg == "-e":
+            key, value = args[i + 1].split("=", 1)
+            os.environ[key] = value
+    workspace, = [a.removesuffix(":/workspace:rw") for a in args if a.endswith(":/workspace:rw")]
+    assert os.path.dirname(workspace) == os.environ["HOME"] + "/Factory/projects"
+    assert os.path.basename(workspace).startswith(".import.")
+    os.chdir(workspace)
+    if args[-1] == "/source":
+        assert os.environ["GIT_ALLOW_PROTOCOL"] == "file"
+        args[-1] = os.environ["HOME"] + "/source/.git"
+    else:
+        assert os.environ["GIT_ALLOW_PROTOCOL"] == "https"
+        assert args[-1] == "https://example.invalid/team/sample.git"
+        args[-1] = os.environ["HOME"] + "/source"
+        os.environ["GIT_ALLOW_PROTOCOL"] = "file"
+    os.execvp("bash", args[-5:])
 if "list" in args:
     print(os.environ["AUTH"])
-"""
-
-# Only substitute transport for the fixture URL. Keep real Git for all operations.
-GIT_PROXY = f"""#!/usr/bin/env python3
-import os, sys
-args = sys.argv[1:]
-if "clone" in args and os.environ.get("GIT_ALLOW_PROTOCOL") != "file":
-    assert os.environ["GIT_ALLOW_PROTOCOL"] == "https"
-    assert args[-2] == {URL!r}
-    args[-2] = os.path.join(os.path.dirname(__file__), "source")
-    os.environ["GIT_ALLOW_PROTOCOL"] = "file"
-os.execv({GIT!r}, ["git", *args])
 """
 
 
@@ -50,10 +56,9 @@ class LauncherTests(unittest.TestCase):
         self.log = self.home / "calls"
         self.source = self.home / "source"
         self.source.mkdir()
-        for name, body in (("podman", PODMAN), ("git", GIT_PROXY)):
-            path = self.home / name
-            path.write_text(body)
-            path.chmod(0o700)
+        path = self.home / "podman"
+        path.write_text(PODMAN)
+        path.chmod(0o700)
         self.env = {
             "HOME": str(self.home),
             "PATH": f"{self.home}:{os.defpath}",
@@ -90,9 +95,18 @@ class LauncherTests(unittest.TestCase):
         if tty:
             expected.append("-it")
         if project:
-            expected.extend(["-v", f"{self.projects}/{project}:/workspace:rw"])
-        expected.extend(["-w", "/workspace" if project else "/home/vscode"])
-        prefix = [*expected, IMAGE, "opencode", "--standalone"]
+            expected.extend(["-v", f"{self.projects}/{project}:/workspace:rw",
+                             "-v", f"{CONFIG}/container/factory-git.py:/opt/factory-git.py:ro",
+                             "-e", f"FACTORY_PROJECT={project}", "-w", "/workspace",
+                             IMAGE, "bash", "-ec"])
+            script = runs[0][len(expected)]
+            self.assertEqual(script.split(), [
+                "python3", "-I", "/opt/factory-git.py", "checkpoint",
+                "exec", "opencode", "--standalone", '"$@"',
+            ])
+            prefix = [*expected, script, "launch"]
+        else:
+            prefix = [*expected, "-w", "/home/vscode", IMAGE, "opencode", "--standalone"]
         self.assertEqual(runs[0][:len(prefix)], prefix)
         actual = runs[0][len(prefix):]
         if project:
@@ -148,6 +162,9 @@ class LauncherTests(unittest.TestCase):
                     self.assertFalse(self.root.exists())
                 finally:
                     saved.rename(path)
+        self.assertIn("run", [c[0] for c in self.invoke("setup", launcher=launcher)])
+        (config / "container/factory-git.py").rename(config / "missing")
+        self.assertEqual(self.invoke("new", "one", launcher=launcher, success=False), [])
         self.assertIn("run", [c[0] for c in self.invoke("setup", launcher=launcher)])
 
     def test_doctor(self):
@@ -225,7 +242,18 @@ class LauncherTests(unittest.TestCase):
             (("from", self.source, "local"), "local"),
             (("clone", URL), "sample"), (("clone", URL, "alias"), "alias"),
         ):
-            self.check_run(self.invoke(*args), ["mini"], name)
+            calls = self.invoke(*args)
+            imports = [c for c in calls if c[0] == "run" and c[-2] == "import"]
+            self.assertEqual(len(imports), 1)
+            command = imports[0]
+            local = args[0] == "from"
+            self.assertEqual(command[-1], "/source" if local else URL)
+            mounts = [command[i + 1] for i, v in enumerate(command) if v == "-v"]
+            self.assertEqual(len(mounts), 2 if local else 1)
+            if local:
+                self.assertIn("--network=none", command)
+                self.assertIn(f"{self.source}/.git:/source:ro", mounts)
+            self.check_run(calls[calls.index(command) + 1:], ["mini"], name)
             project = self.projects / name
             self.assertEqual(self.git(project, "rev-parse", "HEAD"), head)
             self.assertEqual(self.git(project, "remote"), b"")
@@ -241,7 +269,8 @@ class LauncherTests(unittest.TestCase):
     def test_failed_import_never_launches(self):
         for args in (("from", self.source, "bad"), ("clone", URL, "bad")):
             calls = self.invoke(*args, success=False)
-            self.assertNotIn("run", [call[0] for call in calls])
+            runs = [call[-2] for call in calls if call[0] == "run"]
+            self.assertEqual(runs, ["import"] if args[0] == "clone" else [])
             self.assertFalse((self.projects / "bad").exists())
 
 

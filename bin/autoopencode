@@ -83,16 +83,21 @@ if config["policies"] != [
 print(config["model"])
 ' "$settings" "$profile" 2>/dev/null) || die 'Invalid factory profile or Python 3 unavailable'
 
-# Exclude host Git credentials, URL rewrites, templates and checkout filters.
-factory_git() {
-    env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-        GIT_ALLOW_PROTOCOL="$protocol" git -c core.hooksPath=/dev/null "$@"
-}
-protocol=https
+helper=/opt/factory-git.py
+if [[ -n $name ]]; then
+    [[ -s $assets/factory-git.py && -f $assets/factory-git.py && -r $assets/factory-git.py &&
+        ! -L $assets/factory-git.py ]] || die 'Missing or invalid Git helper'
+fi
+import_args=(-e GIT_ALLOW_PROTOCOL=https)
 if [[ $action == from ]]; then
-    protocol='file'
     source_repo=$(realpath -e -- "$source_repo") || die 'Missing local repository'
-    [[ -d $source_repo ]] || die 'Expected a local Git repository directory'
+    if [[ -d $source_repo/.git ]]; then
+        source_repo=$source_repo/.git
+    fi
+    [[ $source_repo != *:* && ! -L $source_repo && -f $source_repo/HEAD &&
+        -d $source_repo/objects ]] || die 'Expected an independent Git repository'
+    import_args=(--network=none -e GIT_ALLOW_PROTOCOL=file -v "$source_repo:/source:ro")
+    source_repo=/source
 fi
 for dir in "$root" "$data" "$production"; do
     [[ $(realpath -m "$dir") == "$dir" && ! -L $dir ]] || die 'Unsafe factory path'
@@ -152,9 +157,14 @@ case $action in
     from|clone)
         # A failed import stays hidden and cannot be selected by resume.
         staging=$(mktemp -d "$production/.import.XXXXXXXX")
-        factory_git -C / clone --no-local --no-hardlinks --single-branch --no-tags -- "$source_repo" "$staging"
-        factory_git -C "$staging" rev-parse --verify 'HEAD^{commit}' >/dev/null
-        factory_git -C "$staging" remote remove origin
+        podman run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false \
+            "${import_args[@]}" -e GIT_TERMINAL_PROMPT=0 -e GIT_CONFIG_NOSYSTEM=1 \
+            -e GIT_CONFIG_GLOBAL=/dev/null -v "$staging:/workspace:rw" -w /workspace \
+            "$IMAGE_NAME" bash -ec '
+                git -c core.hooksPath=/dev/null clone --no-local --no-hardlinks --single-branch --no-tags -- "$1" .
+                git rev-parse --verify "HEAD^{commit}" >/dev/null
+                git remote remove origin
+            ' import "$source_repo"
         mv -Tn "$staging" "$project"
         [[ ! -d $staging ]] || die 'Project already exists'
         ;;
@@ -165,4 +175,8 @@ if [[ -z $prompt ]]; then
 else
     launch=(run --auto --model "$model" "$prompt")
 fi
-exec podman "${args[@]}" -v "$project:/workspace:rw" -w /workspace "$IMAGE_NAME" opencode --standalone "${launch[@]}"
+exec podman "${args[@]}" -v "$project:/workspace:rw" -v "$assets/factory-git.py:$helper:ro" \
+    -e "FACTORY_PROJECT=$name" -w /workspace "$IMAGE_NAME" bash -ec '
+        python3 -I /opt/factory-git.py checkpoint
+        exec opencode --standalone "$@"
+    ' launch "${launch[@]}"

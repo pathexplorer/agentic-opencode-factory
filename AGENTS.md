@@ -28,7 +28,7 @@ The following scripts are available at `/opt/oc-scripts` (in `$PATH`):
 1. Start every session: `oc-env-check`
 2. Before implementation: `oc-bootstrap`
 3. After code changes: `oc-fix && oc-lint`
-4. Before completion: `oc-precommit && oc-test`
+4. Before completion in `/workspace`, QA uses `python3 -I /opt/factory-git.py finish -m "type: description" -- path/to/file ...` with reviewed literal task files. It checkpoints and runs `oc-precommit` then `oc-test` before a local commit. Never stage manually or push.
 
 # Safety
 
@@ -80,17 +80,17 @@ TechLead acts as the primary Orchestrator responsible for validating requirement
 5. **Phase 4: QA & Escalation Loop (via TechLead)**
    - **@TechLead** invokes **@QA**.
    - **@QA** runs `oc-bootstrap` if needed.
-   - **@QA** writes/updates tests, runs `oc-precommit && oc-test`.
+   - **@QA** writes/updates tests and runs `finish` as above. Stop for manual review on staged changes, mixed edits in a task file, conflicts or Git errors.
    - **If tests fail:** **@QA** returns STRUCTURED error logs to **@TechLead** (failing tests, error output, suspected root cause).
    - **Document Sync Gate:** Before ANY re-invocation of **@Engineer**, **@TechLead** MUST update `implementation_plan.md` (and `approved_spec.md` if scope changed) with the error logs, root cause, and required fixes. NEVER re-invoke **@Engineer** with stale documents.
    - **@TechLead** re-invokes **@Engineer** with the updated documents (max 3 retry cycles).
    - **If tests still fail after 3 retries:** **@TechLead** stops the loop to revise the design — it may be fundamentally flawed.
-   - **If all pass:** **@QA** reports success to **@TechLead**.
+   - **If delivery succeeds:** **@QA** reports checkpoint ref/hash, branch/hash and remaining changes to **@TechLead**.
 
 6. **Phase 5: Completion**
    - **@TechLead** verifies all gates pass and completes the session.
 
-**Stop Rule**: End on `NO-GO` verdict in Phase 0, or when `oc-precommit` exits 0 and `oc-test` exits 0, or after 3 QA→Engineer retries managed by **@TechLead** (triggers design re-evaluation), or on unrecoverable error.
+**Stop Rule**: End on `NO-GO` verdict in Phase 0, successful `finish`, after 3 QA→Engineer retries managed by **@TechLead** (triggers design re-evaluation), or on unrecoverable error.
 
 
 
