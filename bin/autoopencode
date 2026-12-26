@@ -4,42 +4,158 @@ set -euo pipefail
 IMAGE_NAME="opencode-automation-base"
 OPENCODE_VERSION="${OPENCODE_VERSION:-latest}"
 
-SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
-DATA_DIR="${OPENCODE_DATA_DIR:-$HOME/.local/share/opencode}"
+die() { echo "autoopencode: $1" >&2; exit 1; }
+usage() {
+    echo 'Usage: autoopencode [--profile openrouter|openai] {setup|doctor}
+       autoopencode [--profile openrouter|openai] {new NAME|from LOCAL_REPO NAME|clone HTTPS_URL [NAME]|resume NAME} [run "PROMPT"]' >&2
+    exit 2
+}
 
-echo "================================================================"
-echo " 🚀 RUNNING AUTONOMOUS OPENCODE IN PODMAN CONTAINER"
-echo "================================================================"
-
-if [[ ! -d "$CONFIG_DIR" ]]; then
-    echo "❌ Error: Configuration directory not found at $CONFIG_DIR" >&2
-    echo "   Set OPENCODE_CONFIG_DIR to override." >&2
-    exit 1
+profile=openrouter
+if [[ ${1-} == --profile ]]; then
+    profile=${2-}
+    [[ $profile == openrouter || $profile == openai ]] || usage
+    shift 2
+fi
+action=${1-}
+[[ -n $action ]] || usage
+shift
+name=
+case $action in
+    setup|doctor) (( $# == 0 )) || usage ;;
+    new|resume) name=${1-}; shift || usage ;;
+    from)
+        [[ $# -ge 2 && -n $1 && $1 != -* ]] || usage
+        source_repo=$1
+        name=$2
+        shift 2
+        ;;
+    clone)
+        source_repo=${1-}
+        [[ $source_repo =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/[a-zA-Z0-9._/-]+$ ]] || usage
+        shift
+        if (( $# == 0 )) || [[ $1 == run && $# == 2 ]]; then
+            name=${source_repo%/}
+            name=${name##*/}
+            name=${name%.git}
+        else
+            name=$1
+            shift
+        fi
+        ;;
+    *) usage ;;
+esac
+prompt=
+if [[ $action != setup && $action != doctor ]]; then
+    [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ ]] || usage
+    if (( $# )); then
+        [[ $# == 2 && $1 == run && -n $2 && $2 != -* ]] || usage
+        prompt=$2
+    fi
 fi
 
+config=$(dirname "$(dirname "$(realpath -e "${BASH_SOURCE[0]}")")")
+settings=$config/profiles/$profile.jsonc
+root=$HOME/.local/share/opencode-factory
+data=$root/data
+production=$HOME/Factory/projects
+project=$production/$name
+[[ $HOME == /* && $root$config != *:* ]] || die 'Invalid mount path'
+[[ -d $config/agents && ! -L $config/agents ]] || die 'Invalid agents directory'
+for file in "$settings" "$config/AGENTS.md" "$config"/agents/{TechLead,Architect,Engineer,QA,"Utility Engineer"}.md; do
+    [[ -f $file && -r $file && -s $file && ! -L $file ]] || die 'Missing or invalid factory configuration'
+done
+
+model=$(python3 -I -c '
+import json, sys
+config = json.load(open(sys.argv[1]))
+provider = sys.argv[2]
+if config["policies"] != [
+    {"action": "provider.use", "resource": "*", "effect": "deny"},
+    {"action": "provider.use", "resource": provider, "effect": "allow"},
+] or not config["model"].startswith(provider + "/"):
+    sys.exit(1)
+print(config["model"])
+' "$settings" "$profile" 2>/dev/null) || die 'Invalid factory profile or Python 3 unavailable'
+
+# Exclude host Git credentials, URL rewrites, templates and checkout filters.
+factory_git() {
+    env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+        GIT_ALLOW_PROTOCOL="$protocol" git -c core.hooksPath=/dev/null "$@"
+}
+protocol=https
+if [[ $action == from ]]; then
+    protocol='file'
+    source_repo=$(realpath -e -- "$source_repo") || die 'Missing local repository'
+    [[ -d $source_repo ]] || die 'Expected a local Git repository directory'
+fi
+for dir in "$root" "$data" "$production"; do
+    [[ $(realpath -m "$dir") == "$dir" && ! -L $dir ]] || die 'Unsafe factory path'
+done
+if [[ $action == resume ]]; then
+    [[ -d $project && ! -L $project ]] || die 'Missing or unsafe project'
+elif [[ -n $name ]]; then
+    [[ ! -e $project && ! -L $project ]] || die 'Project already exists'
+fi
+
+command -v podman >/dev/null || die 'Podman unavailable'
+(( EUID != 0 )) || die 'Run with rootless Podman as a normal user'
+umask 077
+if [[ $action != doctor ]]; then
+    mkdir -p "$data" "$production"
+fi
+for dir in "$root" "$data" "$production"; do
+    [[ -d $dir && -O $dir && -w $dir && -x $dir && $(stat -c %a "$dir") == 700 ]] ||
+        die 'Private factory storage unavailable (requires mode 700); check permissions or run setup'
+done
+
+home=/home/vscode
+dest=$home/.config/opencode
+args=(run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false
+    -v "$settings:$dest/opencode.jsonc:ro"
+    -v "$config/AGENTS.md:$dest/AGENTS.md:ro"
+    -v "$config/agents:$dest/agents:ro"
+    -v "$data:$home/.local/share/opencode:rw")
+if [[ $action == doctor ]]; then
+    podman info >/dev/null 2>&1 || die 'Podman unavailable'
+    podman image exists "$IMAGE_NAME" >/dev/null 2>&1 || die 'Missing image; run setup'
+    podman "${args[@]}" -w "$home" "$IMAGE_NAME" opencode --standalone auth list --format json 2>/dev/null |
+        python3 -I -c '
+import json, sys
+entries = json.load(sys.stdin)
+sys.exit(not any(item["id"] == sys.argv[1] and item["connections"] for item in entries))
+' "$profile" 2>/dev/null || die "Cannot confirm $profile sign-in; run setup"
+    echo "Podman, image, factory storage, configuration and $profile connection available"
+    exit 0
+fi
 if ! podman image exists "$IMAGE_NAME"; then
-    echo "📦 Base image '$IMAGE_NAME' not found. Building from $CONFIG_DIR/Dockerfile (opencode $OPENCODE_VERSION)..."
-    podman build --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" -t "$IMAGE_NAME" "$CONFIG_DIR"
-    echo "✅ Base image successfully built."
+    podman build --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" -t "$IMAGE_NAME" "$config"
+fi
+if [[ $action == setup ]]; then
+    login=(auth login "$profile")
+    if [[ $profile == openai ]]; then
+        login+=(--method chatgpt-headless)
+    fi
+    podman "${args[@]}" -it -w "$home" "$IMAGE_NAME" opencode --standalone "${login[@]}"
+    exit 0
 fi
 
-PODMAN_ARGS=(
-    run
-    --rm
-    -it
-    --userns=keep-id
-    --network=bridge
-    --security-opt label=disable
-    -v "$(pwd)":/workspace:Z
-    -w /workspace
-    -v "$CONFIG_DIR":/home/vscode/.config/opencode:Z
-    -v "$DATA_DIR":/home/vscode/.local/share/opencode:Z
-)
-
-if [[ "${1:-}" == "run" ]]; then
-    shift
-    exec podman "${PODMAN_ARGS[@]}" "$IMAGE_NAME" opencode run --auto "$@"
+case $action in
+    new) mkdir "$project" ;;
+    from|clone)
+        # A failed import stays hidden and cannot be selected by resume.
+        staging=$(mktemp -d "$production/.import.XXXXXXXX")
+        factory_git -C / clone --no-local --no-hardlinks --single-branch --no-tags -- "$source_repo" "$staging"
+        factory_git -C "$staging" rev-parse --verify 'HEAD^{commit}' >/dev/null
+        factory_git -C "$staging" remote remove origin
+        mv -Tn "$staging" "$project"
+        [[ ! -d $staging ]] || die 'Project already exists'
+        ;;
+esac
+if [[ -z $prompt ]]; then
+    args+=(-it)
+    launch=(mini --model "$model")
 else
-    exec podman "${PODMAN_ARGS[@]}" "$IMAGE_NAME" opencode --auto "$@"
+    launch=(run --auto --model "$model" "$prompt")
 fi
+exec podman "${args[@]}" -v "$project:/workspace:rw" -w /workspace "$IMAGE_NAME" opencode --standalone "${launch[@]}"

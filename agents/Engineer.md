@@ -1,8 +1,7 @@
 ---
 name: Engineer
 description: Implement core application modules, orchestrators, state management, and complex business logic.
-model: deepseek/deepseek-v4-pro
-variant: max
+mode: subagent
 ---
 
 # Role: Senior Software Engineer

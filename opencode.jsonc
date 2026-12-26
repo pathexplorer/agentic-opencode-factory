@@ -1,74 +1,8 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "mistral": {
-      "options": {
-        "setCacheKey": true
-      }
-    },
-    "deepseek": {
-      "models": {
-        "deepseek-v4-pro": {
-          "options": {
-            "reasoningEffort": "max",
-            "thinking": { "type": "enabled" }
-          }
-        }
-      }
-    }
-  },
+  "model": "openrouter/deepseek/deepseek-v4.1-flash",
   "default_agent": "TechLead",
-  "agent": {
-   "TechLead": {
-      "mode": "primary",
-      "variant": "max",
-      "request": {
-        "body": {
-          "reasoningEffort": "max"
-        }
-      }
-    },
-    "Architect": {
-      "mode": "subagent",
-      "variant": "max",
-      "request": {
-        "body": {
-          "reasoningEffort": "max"
-        }
-      }
-    },
-    "Engineer": {
-      "mode": "subagent",
-      "variant": "max",
-      "request": {
-        "body": {
-          "reasoningEffort": "max"
-        }
-      }
-    },
-    "Utility Engineer": {
-      "mode": "subagent",
-      "variant": "max",
-      "request": {
-        "body": {
-          "reasoningEffort": "max"
-        }
-      }
-    },
-    "QA": {
-      "mode": "subagent",
-      "variant": "max",
-      "request": {
-        "body": {
-          "reasoningEffort": "max"
-        }
-      }
-    }
-  },
   "instructions": ["AGENTS.md"],
-  "tool_output": {
-    "max_bytes": 1000000,
-    "max_lines": 20000
-  },
-  "autoupdate": false
+  "tool_output": { "max_bytes": 51200, "max_lines": 2000 },
+  "update": "disable"
 }

@@ -1,9 +1,7 @@
 ---
 name: Utility Engineer
 description: Fast creation of isolated tools, schemas, API client wrappers, and boilerplate code.
-model: deepseek/deepseek-v4-flash
-thinking:
-  type: disabled
+mode: subagent
 ---
 
 # Role: Utility & Satellite Engineer

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openai/gpt-6.3-astra",
+  "default_agent": "TechLead",
+  "instructions": ["AGENTS.md"],
+  "tool_output": { "max_bytes": 51200, "max_lines": 2000 },
+  "update": "disable",
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "openai", "effect": "allow" }
+  ],
+  "permissions": [
+    { "action": "shell", "resource": "git push *", "effect": "deny" },
+    { "action": "shell", "resource": "git * push *", "effect": "deny" }
+  ]
+}

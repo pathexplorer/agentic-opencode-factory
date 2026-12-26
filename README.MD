@@ -4,7 +4,7 @@
 
 A self-contained OpenCode configuration that doubles as a git repository. Clone it once — get a fully autonomous multi-agent coding environment with containerized execution, lint pipelines, and a hub-and-spoke agent workflow.
 
-OpenCode and the development tools run inside Podman. The Linux host needs Bash, Git and Podman.
+OpenCode and the development tools run inside Podman. The Linux host needs Bash, Git, Python 3 and Podman.
 
 ---
 
@@ -33,18 +33,18 @@ Host (Kubuntu 26.04)
 
 ## Prerequisites
 
-- Linux on x86_64 or ARM64, with Bash, Git and rootless Podman.
+- Linux on x86_64 or ARM64, with Bash, Git, Python 3 (for profile validation) and rootless Podman.
 - Network access and several GB of free disk space for the first image build.
-- A DeepSeek API key for the bundled agents, unless you already have DeepSeek connected in your OpenCode data directory.
+- An OpenRouter account or a ChatGPT account with access to the selected model.
 
 On Kubuntu, install any missing packages and verify Podman as your normal user:
 
 ```sh
-sudo apt install bash git podman
+sudo apt install bash git python3 podman
 podman info
 ```
 
-Installing OpenCode on the host is optional. The launcher shares `~/.local/share/opencode` with the container by default.
+Installing OpenCode on the host is optional. Sign in separately inside the factory.
 
 ### Platform Support
 
@@ -58,11 +58,10 @@ Installing OpenCode on the host is optional. The launcher shares `~/.local/share
 
 ## Quick Start
 
-### 1. Clone the factory and prepare the data directory
+### 1. Clone the factory
 
 ```sh
 git clone https://github.com/pathexplorer/agentic-opencode-factory.git "$HOME/agentic-opencode-factory"
-mkdir -p "$HOME/.local/share/opencode"
 ```
 
 ### 2. Make the launcher available
@@ -73,55 +72,76 @@ Run this in your current terminal. To keep it available in new terminals, also a
 export PATH="$HOME/agentic-opencode-factory/bin:$PATH"
 ```
 
-### 3. Launch from a trusted project
+### 3. Sign in
 
-Replace `/path/to/your/project` with your project directory. The launcher enables `--auto` and gives the container write access to the current directory, factory clone and OpenCode data.
+The first setup builds `opencode-automation-base` if missing. It runs OpenCode V2
+`auth login` in a container without a project or automatic approvals. For the
+default profile, enter your OpenRouter key at the interactive prompt.
 
 ```sh
-cd /path/to/your/project && autoopencode
+autoopencode setup
+autoopencode doctor
 ```
 
-Podman builds `opencode-automation-base` on first launch and reuses it on subsequent runs.
+For OpenAI, enable device code login in **ChatGPT → Settings → Security**.
+Setup runs `opencode --standalone auth login openai --method chatgpt-headless` (Codex
+device code, legacy). Open the displayed URL in your host browser, enter the
+code and approve the login. This avoids a callback to container localhost.
 
-### 4. Connect DeepSeek
-
-If DeepSeek is not already connected, type `/connect` in the OpenCode interface, select **DeepSeek** and enter your API key. Credentials saved in the mounted data directory persist across sessions.
-
-### Usage Modes
-
-```bash
-autoopencode              # Interactive mode (opencode --auto)
-autoopencode run "task"   # Run a single task (opencode run --auto)
+```sh
+autoopencode --profile openai setup
+autoopencode --profile openai doctor
 ```
 
-### How It Works
+`doctor` checks Podman, the existing image, configuration files, private storage
+and the selected provider in `opencode --standalone auth list --format json`. It prints no
+account details, builds nothing and mounts no project. A stored connection
+does not guarantee a valid session, model access or remaining credit.
 
-```
- Host machine                          Container (--rm)
- ┌──────────────────────────────┐     ┌──────────────────────────────┐
- │                              │     │                              │
- │  ~/agentic-opencode-factory  │────▶│  /home/vscode/.config/opencode│
- │  (config, agents, scripts)   │     │                              │
- │                              │     │                              │
- │  ~/.local/share/opencode     │────▶│  /home/vscode/.local/share/  │
- │  (API keys, DB, MCP servers) │     │  opencode                    │
- │                              │     │                              │
- │  $(pwd) — your project       │────▶│  /workspace                  │
- │                              │     │                              │
- │                              │     │  opencode CLI + python + node│
- │                              │     │  + uv + oc-* scripts         │
- └──────────────────────────────┘     └──────────────────────────────┘
+### 4. Select a project
+
+```sh
+autoopencode new demo
+autoopencode resume demo run "Describe this project"
+autoopencode from /path/to/trusted/repo local-copy
+autoopencode clone https://github.com/example/project.git
+autoopencode --profile openai clone https://github.com/example/project.git another-copy
+autoopencode --profile openai resume another-copy
 ```
 
-Three volumes are mounted:
+Each project command opens `opencode --standalone mini --model MODEL` with
+interactive permission prompts. V2.6.7 accepts `--model` in `mini` and `run`
+but rejects it in the full UI. Each profile allows only its selected provider
+to prevent silent fallback. Append `run "PROMPT"` for a single
+`opencode --standalone run --auto --model MODEL` task. Supply one nonempty prompt, starting
+with a character other than `-`. The launcher accepts no extra flags. Names
+start with an ASCII letter or digit and use up to 128 letters, digits, dots,
+underscores or hyphens. `clone` defaults to the URL basename without `.git`.
+`resume` reopens the existing directory; it does not select a conversation.
+
+**Import trusted repositories only.** Project instructions, plugins, configuration
+and code can change behavior and access the network and shared factory credentials.
+`from` imports committed HEAD only, excluding uncommitted changes and untracked
+files. Both imports clone independently, remove `origin` and leave the source
+untouched. Use public HTTPS URLs without credentials. Failed imports can leave
+hidden `.import.*` directories for manual review.
+
+### Persistent storage
 
 | Host path | Container path | Purpose |
 |---|---|---|
-| This repo clone | `/home/vscode/.config/opencode` | Agents, models, scripts, AGENTS.md |
-| `~/.local/share/opencode` | `/home/vscode/.local/share/opencode` | **Credentials**. API keys, MCP server configs, session state |
-| `$(pwd)` | `/workspace` | Your project code |
+| Selected config, `agents/`, `AGENTS.md` | `/home/vscode/.config/opencode/` | Read-only factory settings |
+| `~/.local/share/opencode-factory/data` | `/home/vscode/.local/share/opencode` | Writable credentials and sessions shared by both profiles |
+| `~/Factory/projects/NAME` | `/workspace` | Only the selected project, writable |
 
-Podman removes the container on exit (`--rm`). Changes in all three mounted directories persist on the host.
+Every invocation uses `--standalone` for a private OpenCode server and Podman's
+default rootless network. Both profiles disable update checks, limit tool output
+to 51,200 bytes or 2,000 lines and deny direct `git push` shell commands.
+These command rules do not prevent arbitrary code from using the network.
+
+Podman removes the container on exit. The launcher ignores personal OpenCode
+path overrides and never mounts the caller's directory by default, sibling
+projects, host Git credentials or the entire factory checkout. No ports are published.
 
 ---
 
@@ -131,7 +151,10 @@ Podman removes the container on exit (`--rm`). Changes in all three mounted dire
 .
 ├── AGENTS.md              # Global instructions loaded by all agents
 ├── Dockerfile             # Container image (Python 3.12, Node 20, opencode CLI, uv)
-├── opencode.jsonc         # OpenCode config: providers, agents, defaults
+├── opencode.jsonc         # Development config; no factory restrictions
+├── profiles/
+│   ├── openrouter.jsonc   # Container-only OpenRouter profile
+│   └── openai.jsonc       # Container-only OpenAI profile
 ├── agents/
 │   ├── TechLead.md        # Primary orchestrator (requirement & feasibility gate)
 │   ├── Architect.md       # System design, produces implementation_plan.md
@@ -192,13 +215,17 @@ oc-precommit && oc-test
 
 ## Agents
 
-| Agent | Model | Role |
-|---|---|---|
-| **TechLead** | DeepSeek V4 Pro | Primary orchestrator. Validates requirements, challenges assumptions, runs feasibility gates, delegates execution. Never writes code. |
-| **Architect** | DeepSeek V4 Pro | Reads `approved_spec.md`, produces `implementation_plan.md`. Focuses on system design and module boundaries. |
-| **Engineer** | DeepSeek V4 Pro | Implements core modules based on the architecture plan. Runs lint before handoff. |
-| **QA** | DeepSeek V4 Pro | Writes tests, runs `oc-precommit && oc-test`. Returns structured failure logs (tests, output, root cause) to TechLead (max 3 retries). |
-| **Utility Engineer** | DeepSeek V4 Flash | Fast boilerplate generation: Pydantic schemas, wrappers, helpers. |
+The default `openrouter` profile uses `openrouter/deepseek/deepseek-v4.1-flash`.
+Pass `--profile openai` before any command for `openai/gpt-6.3-astra`.
+Subagents inherit the parent session model. Both profiles use these roles:
+
+| Agent | Role |
+|---|---|
+| **TechLead** | Primary orchestrator. Validates requirements, challenges assumptions, runs feasibility gates, delegates execution. Never writes code. |
+| **Architect** | Reads `approved_spec.md`, produces `implementation_plan.md`. Focuses on system design and module boundaries. |
+| **Engineer** | Implements core modules based on the architecture plan. Runs lint before handoff. |
+| **QA** | Writes tests, runs `oc-precommit && oc-test`. Returns structured failure logs (tests, output, root cause) to TechLead (max 3 retries). |
+| **Utility Engineer** | Fast boilerplate generation: Pydantic schemas, wrappers, helpers. |
 
 ---
 
@@ -228,38 +255,30 @@ User → TechLead → Architect → TechLead → Engineer → TechLead → QA �
 | `autoopencode` | Host launcher script (in `$PATH`) |
 | `AGENTS.md` | Global instructions (read by all agents) |
 | `agents/*.md` | Per-role agent definitions |
-| `opencode.jsonc` | OpenCode config (provider, tool limits) |
+| `opencode.jsonc` | Development config; factory restrictions apply only inside containers |
+| `profiles/openrouter.jsonc`, `profiles/openai.jsonc` | Container-only model, provider policy, permissions and tool limits |
 | `scripts/oc-*` | Factory utilities (copied into image) |
 
 ---
 
 ## Rebuilding the Image
 
-After changing `Dockerfile` or `scripts/`, run these commands from your project directory:
+After changing `Dockerfile` or `scripts/`, or to replace an older V1 image:
 ```bash
 podman rmi opencode-automation-base
-autoopencode  # rebuilds and runs
+autoopencode setup
 ```
 
 ---
 
 ## Customising
 
-`autoopencode` auto-detects its own location — the repo can be cloned anywhere. You can override paths via environment variables:
+`autoopencode` locates configuration relative to the launcher. Keep the factory
+checkout outside production storage.
 
 | Variable | Default | Description |
 |---|---|---|
-| `OPENCODE_CONFIG_DIR` | Auto-detected from script location | Path to this repo clone |
-| `OPENCODE_DATA_DIR` | `~/.local/share/opencode` | Host OpenCode data directory |
 | `OPENCODE_VERSION` | `latest` | GitHub release tag used at build time. Rebuild the image to change versions. |
-
-```bash
-# Example: custom data directory
-mkdir -p "$HOME/.local/share/opencode-factory"
-OPENCODE_DATA_DIR="$HOME/.local/share/opencode-factory" autoopencode
-```
-
-To change the container image name, set the `IMAGE_NAME` variable in the script.
 
 ### Customising Coverage Threshold
 
@@ -287,7 +306,7 @@ Transcript: [`fabric_tests/techlead_example.md`](fabric_tests/techlead_example.m
 
 **Agent ignores scripts**: Verify `oc-env-check` runs and shows all tools. The scripts are in `/opt/oc-scripts/` which is in `$PATH`.
 
-**Permission denied on workspace**: Podman uses `--userns=keep-id`. Check that your host user can write to the mounted directories. The image uses `/home/vscode` (UID 1000) for configuration and data; a different host UID may cause permission issues.
+**Permission denied on workspace**: Podman maps your user to `vscode` with `--userns=keep-id:uid=1000,gid=1000`. Check that you own `~/.local/share/opencode-factory`, its `data` directory and `~/Factory/projects` with mode `700` and can write to the selected project. An existing `~/Factory` keeps its permissions.
 
 ---
 

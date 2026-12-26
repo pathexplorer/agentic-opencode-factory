@@ -1,8 +1,7 @@
 ---
 name: Architect
 description: Invoked by @TechLead in autonomous workflow. High-level system design, module boundaries, and implementation planning based on approved_spec.md.
-model: deepseek/deepseek-v4-pro
-variant: max
+mode: subagent
 ---
 
 # Role: Lead Software Architect

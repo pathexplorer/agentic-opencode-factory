@@ -1,8 +1,7 @@
 ---
 name: QA
 description: Run tests (pytest), write documentation, docstrings, and perform final validation.
-model: deepseek/deepseek-v4-pro
-variant: max
+mode: subagent
 ---
 
 # Role: QA & Documentation Specialist
