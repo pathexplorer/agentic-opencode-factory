@@ -1,0 +1,133 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+TOOLS = ("ruff", "isort", "mypy", "pytest")
+STUB = """#!/usr/bin/env bash
+echo "$0 $*" >> calls
+if [[ ${MISSING:-} && $1 == -I ]]; then
+    echo "No module named $3" >&2
+    exit 1
+fi
+if [[ ${STUB_FAIL:-} && "$0 $*" == *"$STUB_FAIL"* ]]; then
+    echo "tool diagnostic" >&2
+    exit 23
+fi
+"""
+
+
+class ValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="validation "))
+        trash = self.root.parent / f".factory-trash-{os.getuid()}"
+        trash.mkdir(mode=0o700, exist_ok=True)
+        self.addCleanup(self.root.rename, trash / self.root.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name in ("bash", "dirname", "grep"):
+            (self.bin / name).symlink_to(Path("/usr/bin") / name)
+        self.stub(self.bin / "python3")
+        self.stub(self.bin / "uv")
+
+    def stub(self, path):
+        path.write_text(STUB)
+        path.chmod(0o700)
+
+    def local_env(self):
+        venv = self.root / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").touch()
+        self.stub(venv / "bin/python3")
+
+    def invoke(self, script, expected, *args, **env):
+        log = self.root / "calls"
+        log.write_text("")
+        result = subprocess.run(
+            [SCRIPTS / f"oc-{script}", *args],
+            cwd=self.root,
+            check=False,
+            env={"PATH": f"{self.bin}:{SCRIPTS}", "HOME": str(self.root), **env},
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, expected, result.stdout)
+        self.calls = log.read_text().splitlines()
+        return result.stdout
+
+    def test_bootstrap_stops_at_failed_uv_command(self):
+        for manifest, failure in (
+            ("pyproject.toml", "uv add --dev"),
+            ("pyproject.toml", "uv sync"),
+            ("requirements.txt", "-r requirements.txt"),
+            ("requirements-dev.txt", "-r requirements-dev.txt"),
+            (None, "pytest pytest-cov"),
+        ):
+            with self.subTest(failure=failure):
+                if manifest:
+                    (self.root / manifest).touch()
+                output = self.invoke("bootstrap", 23, STUB_FAIL=failure)
+                self.assertIn(failure, self.calls[-1])
+                self.assertIn("tool diagnostic", output)
+                self.assertNotIn("Bootstrap complete", output)
+                if manifest:
+                    (self.root / manifest).unlink()
+
+    def test_bootstrap_requires_coverage_plugin(self):
+        self.local_env()
+        output = self.invoke("bootstrap", 23, STUB_FAIL="import pytest_cov.plugin")
+        self.assertNotIn("Bootstrap complete", output)
+        self.assertIn("--python .venv/bin/python3", self.calls[0])
+
+    def test_missing_modules_fail_lint_and_precommit(self):
+        for script in ("lint", "precommit"):
+            with self.subTest(script=script):
+                output = self.invoke(script, 1, MISSING="1")
+                for tool in TOOLS[:3]:
+                    self.assertIn(f"No module named {tool}", output)
+                    self.assertNotIn(f"[OK] {tool}", output)
+
+    def test_module_failure_is_reported_once_and_lint_continues(self):
+        output = self.invoke("lint", 1, STUB_FAIL="-m ruff check")
+        self.assertEqual(len(self.calls), 3)
+        self.assertTrue(self.calls[0].endswith("python3 -I -m ruff check ."))
+        self.assertEqual(output.count("tool diagnostic"), 1)
+        self.assertNotIn("[OK] ruff", output)
+        self.assertIn("[OK] mypy", output)
+
+    def test_local_environment_takes_priority(self):
+        for tool in TOOLS:
+            self.stub(self.bin / tool)
+        self.local_env()
+        for script, count in (("lint", 3), ("fix", 2), ("test", 1)):
+            with self.subTest(script=script):
+                self.invoke(script, 0)
+                self.assertEqual(len(self.calls), count)
+                for call in self.calls:
+                    self.assertIn(".venv/bin/python3 -I -m ", call)
+        (self.root / ".venv/pyvenv.cfg").unlink()
+        self.invoke("lint", 1)
+        self.assertEqual(self.calls, [])
+
+    def test_fix_stops_on_failure(self):
+        for failure, count in (("ruff check --fix", 1), ("isort .", 2)):
+            with self.subTest(failure=failure):
+                output = self.invoke("fix", 23, STUB_FAIL=failure)
+                self.assertEqual(len(self.calls), count)
+                self.assertNotIn("Auto-fix complete", output)
+
+    def test_pytest_coverage_arguments_and_exit_status(self):
+        (self.root / "tests").mkdir()
+        self.invoke("test", 23, "-q", STUB_FAIL="-m pytest")
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("--cov=.", self.calls[0])
+        self.assertIn("--cov-fail-under=70 tests/ -q", self.calls[0])
+        self.stub(self.bin / "pytest")
+        self.invoke("test", 23, STUB_FAIL="/bin/pytest", OC_COV_THRESHOLD="91")
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("--cov-fail-under=91", self.calls[0])

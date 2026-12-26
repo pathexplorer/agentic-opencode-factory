@@ -3,43 +3,35 @@ set -euo pipefail
 
 echo "=== Bootstrapping development environment ==="
 
-if [ -f pyproject.toml ]; then
-    echo "[INFO] Found pyproject.toml. Enforcing strict uv sync..."
-
-    # Автоматично і легально реєструємо необхідні утиліти як dev-залежності.
-    # Якщо вони вже є, uv просто пропустить цей крок (це працює миттєво).
-    if command -v uv &>/dev/null; then
-        echo "[INFO] Ensuring essential dev tools are in pyproject.toml..."
-        uv add --dev pytest pytest-cov ruff isort mypy 2>/dev/null || true
-
-        # Створює або оновлює .venv відповідно до pyproject.toml та uv.lock
-        uv sync --all-extras --dev
-    else
-        echo "[FAIL] uv is required for pyproject.toml synchronization"
+tools=(pytest pytest-cov ruff isort mypy)
+if [[ -e .venv || -L .venv ]]; then
+    if [[ ! -f .venv/pyvenv.cfg || ! -x .venv/bin/python3 ]]; then
+        echo "[FAIL] Existing .venv is incomplete; inspect it before bootstrapping." >&2
         exit 1
     fi
-    source .venv/bin/activate
-
-elif [ -f requirements.txt ]; then
-    echo "[INFO] Found requirements.txt"
-    uv venv .venv
-    source .venv/bin/activate
-    uv pip install --no-cache-dir -r requirements.txt
-    # Фолбек для legacy проектів: встановлюємо "мовчки", бо requirements не підтримує dev-секції
-    uv pip install --no-cache-dir pytest pytest-cov ruff isort mypy 2>/dev/null || true
-
-elif [ -f requirements-dev.txt ]; then
-    echo "[INFO] Found requirements-dev.txt"
-    uv venv .venv
-    source .venv/bin/activate
-    uv pip install --no-cache-dir -r requirements-dev.txt
-    uv pip install --no-cache-dir pytest pytest-cov ruff isort mypy 2>/dev/null || true
-
-else
-    echo "[INFO] No dependency file found. Creating empty venv..."
-    uv venv .venv
-    source .venv/bin/activate
-    uv pip install --no-cache-dir pytest pytest-cov ruff isort mypy 2>/dev/null || true
 fi
+
+if [[ -f pyproject.toml ]]; then
+    export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
+    uv add --dev "${tools[@]}"
+    uv sync --all-extras --dev
+else
+    if [[ ! -d .venv ]]; then
+        uv venv .venv
+    fi
+    install=(uv pip install --python .venv/bin/python3 --no-cache-dir)
+    if [[ -f requirements.txt ]]; then
+        "${install[@]}" -r requirements.txt
+    elif [[ -f requirements-dev.txt ]]; then
+        "${install[@]}" -r requirements-dev.txt
+    fi
+    "${install[@]}" "${tools[@]}"
+fi
+
+echo "[INFO] Checking local dev tools and pytest-cov..."
+.venv/bin/python3 -I -c 'import pytest_cov.plugin'
+for tool in pytest ruff isort mypy; do
+    .venv/bin/python3 -I -m "$tool" --version
+done
 
 echo "=== Bootstrap complete ==="

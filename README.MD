@@ -305,12 +305,35 @@ All available as `oc-*` commands inside the container (in `$PATH` at `/opt/oc-sc
 | Command | Purpose |
 |---|---|
 | `oc-env-check` | Verify Python, uv, disk space, workspace writability |
-| `oc-bootstrap` | Create `.venv`, install dev deps from `pyproject.toml`/`requirements.txt` |
+| `oc-bootstrap` | Create or reuse `.venv`, install dependencies and verify dev tools |
 | `oc-lint` | Run `ruff check`, `isort --check-only`, `mypy` |
 | `oc-fix` | Auto-fix: `ruff --fix`, `isort .` |
 | `oc-test` | `pytest` with coverage (default 70%, override `OC_COV_THRESHOLD`) |
 | `oc-precommit` | Full gate: debug prints, secrets scan, shebangs, then `oc-lint` |
 | `oc-pip` | Safe `pip install` wrapper (always `--no-cache-dir`) |
+
+With `pyproject.toml`, `oc-bootstrap` declares pytest, pytest-cov, Ruff,
+isort and mypy via `uv add --dev`, then runs `uv sync --all-extras --dev`.
+Otherwise it installs `requirements.txt` or, if absent, `requirements-dev.txt`
+when available, followed by the same tools. Installation and verification
+errors stop bootstrap.
+
+Run `oc-fix`, `oc-lint` and `oc-test` from the project root. They use the
+local `.venv` without activation. Only when `.venv` is absent do they try
+commands on `PATH` and then Python modules. Missing tools and failed checks
+return a nonzero status. `oc-test` runs pytest once, targeting `tests/`,
+then `test/` in order of preference, otherwise using pytest discovery.
+
+Python module invocations use isolated mode (`python3 -I -m`) so project
+files cannot shadow the tools at startup. This ignores `PYTHONPATH` and
+leaves the working directory off the initial import path. If tests import
+uninstalled modules from the project root (for example, `tests/test_example.py`
+imports `example.py`), configure pytest in `pyproject.toml`:
+
+```toml
+[tool.pytest.ini_options]
+pythonpath = ["."]
+```
 
 ---
 

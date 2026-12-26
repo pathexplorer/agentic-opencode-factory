@@ -3,20 +3,9 @@ set -euo pipefail
 
 echo "=== OpenCode Auto-Fix ==="
 
-if command -v ruff &>/dev/null; then
-    ruff check --fix . && echo "[OK] ruff fixes applied"
-elif python3 -m ruff check --fix . &>/dev/null 2>&1; then
-    echo "[OK] ruff fixes applied (via python3 -m)"
-else
-    echo "[WARN] ruff not available, skipping"
-fi
+source "$(dirname "${BASH_SOURCE[0]}")/validation-tools.sh"
 
-if command -v isort &>/dev/null; then
-    isort . && echo "[OK] isort imports sorted"
-elif python3 -m isort . &>/dev/null 2>&1; then
-    echo "[OK] isort imports sorted (via python3 -m)"
-else
-    echo "[WARN] isort not available, skipping"
-fi
+run_tool ruff check --fix .
+run_tool isort .
 
 echo "=== Auto-fix complete ==="
