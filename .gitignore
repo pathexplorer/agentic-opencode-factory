@@ -3,5 +3,4 @@ package.json
 !/container/plugins/secret-guard/package.json
 package-lock.json
 bun.lock
-docs/
 __pycache__/
