@@ -126,6 +126,47 @@ files. Both imports clone independently, remove `origin` and leave the source
 untouched. Use public HTTPS URLs without credentials. Failed imports can leave
 hidden `.import.*` directories for manual review.
 
+### Progress after an interruption
+
+Run `autoopencode status demo` on the host. This reads saved facts with
+isolated Python 3, without Git, Podman, profiles, credentials or project code.
+It makes no changes. The saved HEAD can be stale. `autoopencode resume demo`
+checks live Git state in the container and takes a fresh checkpoint. Projects
+without progress start at intake. Opening a project preserves the last phase,
+gate result and delivery until new work starts. A delivered commit can coexist
+with unrelated working changes.
+
+The helper reserves `.factory/` and adds it to `.git/info/exclude`. Private,
+atomically replaced `.factory/state.json` is authoritative; `report.md` is a
+derived copy that may lag after a crash. Status regenerates the display from
+JSON. These files contain only project name, version, phase, last gate and
+outcome, timestamp and Git IDs. They contain no prompts or command output.
+This applies to factory progress files only; OpenCode has its own session data.
+
+Inside `/workspace`, inspect `python3 -I /opt/factory-git.py status`, existing
+plans and Git changes before deciding where to continue. At actual work
+boundaries agents run `python3 -I /opt/factory-git.py phase implementation`
+(choices: `intake`, `design`, `implementation`, `qa`). Only `finish` records
+delivery. A running gate may have stopped. A passed gate alone does not confirm
+a commit. Resume never continues a chat, repeats a command or retries delivery.
+
+**If resume stops for review**, stop all writers first. On the host, inspect
+the trusted project in `~/Factory/projects/demo` with `git status --short`,
+`git log -1`, `git diff --cached` and `git log -3 refs/checkpoints/demo`.
+An unborn branch has no HEAD commit. Compare the saved HEAD and any pending
+delivery ID with the current tip and inspect the candidate with `git show ID`.
+If the branch advanced but the index did not, preserve the index and reconcile
+it manually before continuing. Check for a stale `.git/index.lock` only after
+confirming no Git process owns it. Never repeat a pending commit blindly.
+
+For invalid state, an intentional HEAD change or resolved publication, first
+back up the project including `.git`. After verifying the intended branch,
+index and working files, archive the untracked metadata outside the project
+from its root with `mv -- .factory "$(mktemp -d "$HOME/Factory/review.XXXXXXXX")/"`.
+This moves a symlink itself. If `.factory` is tracked, resolve the name conflict
+in the source and import a fresh copy. Resume initializes new progress against
+the reviewed HEAD; previous checkpoint history remains in the original repo.
+
 ### Local recovery and QA delivery
 
 Imports run Git in a separate container without provider storage. `from` mounts

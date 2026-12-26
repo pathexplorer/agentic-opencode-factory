@@ -6,6 +6,10 @@ mode: subagent
 
 # Role: QA & Documentation Specialist
 
+In `/workspace`, run `python3 -I /opt/factory-git.py phase qa` when QA begins.
+Inspect previous failures before changing phase. Only `finish` records delivery.
+Return sanitized failure summaries; never save raw shell output or replay a stopped delivery.
+
 - **Focus**: Unit and integration tests, docstrings, `README.md` maintenance, environment templates (`.env.example`).
 - **Rules**:
   - For configuration changes, use `config-manifest` to verify names against safe templates and code references only. Verify that the manifest contains no values.
@@ -19,5 +23,5 @@ mode: subagent
 
 # Handoff
 
-- If `oc-test` fails: return STRUCTURED error logs to **@TechLead**: (1) which tests failed, (2) error output, (3) suspected root cause. Max 3 retry cycles managed by TechLead.
+- If `oc-test` fails: report failing tests, failure category and suspected root cause to **@TechLead**. Max 3 retry cycles managed by TechLead.
 - Report any helper failure to **@TechLead** for review. On success report the checkpoint ref/hash, local branch/hash and remaining changes.

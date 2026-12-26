@@ -25,6 +25,15 @@ The following scripts are available at `/opt/oc-scripts` (in `$PATH`):
 
 ## Workflow
 
+In `/workspace`, first inspect `python3 -I /opt/factory-git.py status`, existing
+`approved_spec.md` and `implementation_plan.md`, live HEAD, staged and unstaged
+changes and untracked files. Confirm the next action against the current request.
+Never resume a shared chat, replay interrupted commands or retry a commit
+automatically. Stop for manual review on invalid state, HEAD drift or pending
+publication. Keep `.factory/` private and helper-managed. Never save prompts,
+credentials, tool output or agent messages there. Leave progress untouched for
+read-only requests. Only `finish` may record delivery.
+
 1. Start every session: `oc-env-check`
 2. Before implementation: `oc-bootstrap`
 3. After code changes: `oc-fix && oc-lint`
@@ -81,8 +90,8 @@ TechLead acts as the primary Orchestrator responsible for validating requirement
    - **@TechLead** invokes **@QA**.
    - **@QA** runs `oc-bootstrap` if needed.
    - **@QA** writes/updates tests and runs `finish` as above. Stop for manual review on staged changes, mixed edits in a task file, conflicts or Git errors.
-   - **If tests fail:** **@QA** returns STRUCTURED error logs to **@TechLead** (failing tests, error output, suspected root cause).
-   - **Document Sync Gate:** Before ANY re-invocation of **@Engineer**, **@TechLead** MUST update `implementation_plan.md` (and `approved_spec.md` if scope changed) with the error logs, root cause, and required fixes. NEVER re-invoke **@Engineer** with stale documents.
+   - **If tests fail:** **@QA** returns a structured summary to **@TechLead** (failing tests, failure category, suspected root cause). Never persist raw output.
+   - **Document Sync Gate:** Before ANY re-invocation of **@Engineer**, **@TechLead** MUST update `implementation_plan.md` (and `approved_spec.md` if scope changed) with the failure summary, root cause, and required fixes. NEVER re-invoke **@Engineer** with stale documents.
    - **@TechLead** re-invokes **@Engineer** with the updated documents (max 3 retry cycles).
    - **If tests still fail after 3 retries:** **@TechLead** stops the loop to revise the design — it may be fundamentally flawed.
    - **If delivery succeeds:** **@QA** reports checkpoint ref/hash, branch/hash and remaining changes to **@TechLead**.

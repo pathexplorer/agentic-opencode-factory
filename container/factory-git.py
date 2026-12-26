@@ -2,20 +2,25 @@
 """Local checkpoints and validated delivery for the mounted factory project."""
 
 import argparse
+import json
 import os
 import re
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path("/workspace")
 META = ROOT / ".git"
 GATE_DIR = Path("/opt/oc-scripts")
 MAX_FILE_BYTES = 32 * 1024 * 1024
+PHASES = ("intake", "design", "implementation", "qa")
+GATES = ("oc-precommit", "oc-test")
+MAX_STATE = 4096
 PROTECTED = re.compile(
-    r"^(?:\.git|\.ssh|\.aws|\.docker|\.gnupg|\.netrc|\.pgpass|\.npmrc|\.pypirc|"
+    r"^(?:\.git|\.factory|\.ssh|\.aws|\.docker|\.gnupg|\.netrc|\.pgpass|\.npmrc|\.pypirc|"
     r"\.git-credentials|\.envrc|\.?venv|env|virtualenv|node_modules|__pycache__|"
     r"\.cache|\.pytest_cache|\.ruff_cache|\.mypy_cache|\.tox|\.nox|\.coverage|"
     r"\.coverage_html|htmlcov|coverage|build|dist|target|out|\.next|\.opencode|\.uv-cache)$|"
@@ -98,6 +103,129 @@ def state():
     head = revision("HEAD")
     require(head or branch.startswith("refs/heads/"), "invalid HEAD")
     return branch, head
+
+
+def validate(record, project):
+    fields = {"version", "project", "phase", "gate", "outcome", "timestamp",
+              "head", "checkpoint", "delivery"}
+    error = "invalid factory state"
+    require(isinstance(record, dict) and record.keys() == fields, error)
+    require(type(record["version"]) is int and record["version"] == 1
+            and record["project"] == project and type(record["timestamp"]) is int
+            and 0 < record["timestamp"] < 10**11, error)
+    phase, gate, outcome = record["phase"], record["gate"], record["outcome"]
+    require(phase in (*PHASES, "delivered"), error)
+    if phase == "delivered":
+        require(gate == "publication" and outcome == "delivered", error)
+    elif gate == "none":
+        require(outcome == "in_progress", error)
+    elif gate == "publication":
+        require(phase == "qa" and outcome == "pending", error)
+    else:
+        require(phase == "qa" and gate in GATES and outcome in ("running", "passed", "failed"), error)
+    checkpoint = record["checkpoint"]
+    require(isinstance(checkpoint, str) and len(checkpoint) in (40, 64), error)
+    for oid in (checkpoint, record["head"], record["delivery"]):
+        if oid is None:
+            continue
+        require(isinstance(oid, str) and len(oid) == len(checkpoint)
+                and re.fullmatch("[0-9a-f]+", oid) and int(oid, 16), error)
+    require((record["delivery"] is not None) == (gate == "publication"), error)
+    if phase == "delivered":
+        require(record["head"] == record["delivery"], error)
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate factory state field")
+    return result
+
+
+def metadata(root):
+    directory = root / ".factory"
+    if not directory.exists() and not directory.is_symlink():
+        return None
+    require(stat.S_ISDIR(directory.lstat().st_mode), "unsafe .factory directory")
+    for name in ("state.json", "report.md"):
+        path = directory / name
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_STATE,
+                "unsafe or oversized factory metadata")
+    if not (directory / "state.json").exists():
+        require(not (directory / "report.md").exists(), "missing factory state")
+        return None
+    return directory
+
+
+def load_progress(root, project):
+    directory = metadata(root)
+    if directory is None:
+        return None
+    fd = os.open(directory / "state.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        raw = source.read(MAX_STATE + 1)
+    require(len(raw) <= MAX_STATE, "oversized factory state")
+    try:
+        record = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid factory state") from None
+    validate(record, project)
+    return record
+
+
+def report(record):
+    return (
+        f"# Factory progress: {record['project']}\n\n"
+        f"- Phase: {record['phase']}\n- Gate: {record['gate']}\n"
+        f"- Outcome: {record['outcome']}\n- Updated (Unix seconds): {record['timestamp']}\n"
+        f"- HEAD: {record['head'] or 'unborn'}\n- Checkpoint: {record['checkpoint']}\n"
+        f"- Delivery: {record['delivery'] or 'none'}\n"
+    )
+
+
+def atomic_write(path, text):
+    fd, temp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as target:
+            target.write(text)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def check_reserved(head):
+    require(not git("ls-files", "-z", "--", ".factory")
+            and not (head and git("ls-tree", "-z", head, "--", ".factory")),
+            "tracked .factory collision")
+
+
+def save_progress(record, **changes):
+    record.update(changes, timestamp=int(time.time()))
+    validate(record, os.environ["FACTORY_PROJECT"])
+    check_reserved(revision("HEAD"))
+    directory = ROOT / ".factory"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    metadata(ROOT)
+    atomic_write(directory / "state.json", json.dumps(record, sort_keys=True) + "\n")
+    atomic_write(directory / "report.md", report(record))
+
+
+def exclude_progress():
+    info = META / "info"
+    info.mkdir(exist_ok=True)
+    path = info / "exclude"
+    if path.exists():
+        attrs = path.lstat()
+        require(stat.S_ISREG(attrs.st_mode) and attrs.st_nlink == 1, "unsafe Git exclude file")
+    with path.open("a+b") as target:
+        target.seek(0)
+        if not any(line.rstrip() == b"/.factory/" for line in target):
+            target.write(b"\n/.factory/\n")
 
 
 def names(raw):
@@ -209,7 +337,7 @@ def clean_index(index, head):
     return (META / "index").read_bytes() if (META / "index").exists() else None
 
 
-def finish(index, initial, requested, before, message):
+def finish(index, initial, requested, before, message, progress):
     branch, head = initial
     require(branch.startswith("refs/heads/"), "delivery requires a local branch")
     original = clean_index(index, head)
@@ -219,8 +347,14 @@ def finish(index, initial, requested, before, message):
     env.pop("VIRTUAL_ENV", None)
     if (venv / "bin").is_dir():
         env["VIRTUAL_ENV"] = str(venv)
-    for gate in ("oc-precommit", "oc-test"):
-        subprocess.run([GATE_DIR / gate], env=env, check=True, stdin=subprocess.DEVNULL)
+    for gate in GATES:
+        save_progress(progress, gate=gate, outcome="running")
+        try:
+            subprocess.run([GATE_DIR / gate], env=env, check=True, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError):
+            save_progress(progress, outcome="failed")
+            raise
+        save_progress(progress, outcome="passed")
     inspect_project()
     require(state() == initial, "HEAD changed during validation")
     after, entries = snapshot(index, head, requested)
@@ -235,6 +369,7 @@ def finish(index, initial, requested, before, message):
     try:
         with target:
             target.write(index.read_bytes())
+        save_progress(progress, gate="publication", outcome="pending", delivery=oid)
         require(state() == initial and clean_index(index, head) == original,
                 "HEAD or index changed before delivery")
         advance(branch, oid, head)
@@ -242,12 +377,16 @@ def finish(index, initial, requested, before, message):
     except BaseException:
         lock.unlink(missing_ok=True)
         raise
+    require(state() == (branch, oid), "HEAD changed after delivery")
+    save_progress(progress, phase="delivered", outcome="delivered", head=oid)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("checkpoint")
+    commands.add_parser("status").add_argument("root", nargs="?", type=Path, default=ROOT)
+    commands.add_parser("phase").add_argument("phase", choices=PHASES)
     delivery = commands.add_parser("finish")
     delivery.add_argument("-m", "--message", required=True)
     delivery.add_argument("paths", nargs="+")
@@ -260,22 +399,48 @@ def main():
                 and not protected(path), "expected literal project-relative file paths")
     project = os.environ.get("FACTORY_PROJECT", "")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", project), "invalid project")
-    if ".." in project or project.endswith((".", ".lock")):
-        project = project.replace(".", "%2E")
-    ref = f"refs/checkpoints/{project}"
+    if args.action == "status":
+        require(args.root.is_dir() and args.root.resolve() == args.root, "unsafe project")
+        progress = load_progress(args.root, project)
+        sys.stdout.write(report(progress) if progress else "No saved factory state.\n")
+        return
+    ref_name = project.replace(".", "%2E") if ".." in project or project.endswith((".", ".lock")) else project
+    ref = f"refs/checkpoints/{ref_name}"
+    if not META.is_dir():
+        require(load_progress(ROOT, project) is None, "missing Git metadata")
     inspect_project()
     git("check-ref-format", ref)
     require(not git("symbolic-ref", "-q", ref, allowed=(0, 1)), "symbolic checkpoint ref")
     initial = state()
     previous = revision(ref)
+    if previous:
+        sys.stderr.write(f"Previous checkpoint: {previous}\n")
+    check_reserved(initial[1])
+    progress = load_progress(ROOT, project)
+    if progress:
+        sys.stderr.write(report(progress))
+        require(progress["outcome"] != "pending", "publication pending")
+        require(progress["head"] == (initial[1] or None), "HEAD changed since saved state")
+    if args.action == "phase":
+        require(progress, "checkpoint required before recording a phase")
+        save_progress(progress, phase=args.phase, gate="none", outcome="in_progress", delivery=None)
+        return
     with tempfile.TemporaryDirectory() as tmp:
         index = Path(tmp) / "index"
         before, _ = snapshot(index, initial[1], requested)
         oid = commit(before, previous, "Factory checkpoint")
         require(state() == initial, "HEAD changed during checkpoint")
         advance(ref, oid, previous)
+        exclude_progress()
+        if not progress:
+            progress = {"version": 1, "project": project, "head": initial[1] or None,
+                        "phase": "intake", "gate": "none", "outcome": "in_progress", "delivery": None}
+        progress["checkpoint"] = oid
         if requested:
-            finish(index, initial, requested, before, args.message)
+            save_progress(progress, phase="qa", gate="none", outcome="in_progress", delivery=None)
+            finish(index, initial, requested, before, args.message, progress)
+        else:
+            save_progress(progress)
 
 
 if __name__ == "__main__":

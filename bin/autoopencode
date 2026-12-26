@@ -7,6 +7,7 @@ OPENCODE_VERSION="${OPENCODE_VERSION:-latest}"
 die() { echo "autoopencode: $1" >&2; exit 1; }
 usage() {
     echo 'Usage: autoopencode [--profile openrouter|openai] {setup|doctor}
+       autoopencode status NAME
        autoopencode [--profile openrouter|openai] {new NAME|from LOCAL_REPO NAME|clone HTTPS_URL [NAME]|resume NAME} [run "PROMPT"]' >&2
     exit 2
 }
@@ -23,7 +24,7 @@ shift
 name=
 case $action in
     setup|doctor) (( $# == 0 )) || usage ;;
-    new|resume) name=${1-}; shift || usage ;;
+    new|resume|status) name=${1-}; shift || usage ;;
     from)
         [[ $# -ge 2 && -n $1 && $1 != -* ]] || usage
         source_repo=$1
@@ -49,6 +50,7 @@ prompt=
 if [[ $action != setup && $action != doctor ]]; then
     [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ ]] || usage
     if (( $# )); then
+        [[ $action != status ]] || usage
         [[ $# == 2 && $1 == run && -n $2 && $2 != -* ]] || usage
         prompt=$2
     fi
@@ -61,8 +63,19 @@ data=$root/data
 production=$HOME/Factory/projects
 project=$production/$name
 [[ $HOME == /* && $root$config != *:* ]] || die 'Invalid mount path'
-[[ -d $config/agents && ! -L $config/agents ]] || die 'Invalid agents directory'
 assets=$config/container
+helper=/opt/factory-git.py
+if [[ -n $name ]]; then
+    [[ -d $assets && ! -L $assets && -s $assets/factory-git.py && -f $assets/factory-git.py &&
+        -r $assets/factory-git.py && ! -L $assets/factory-git.py ]] || die 'Missing or invalid Git helper'
+fi
+if [[ $action == status ]]; then
+    [[ -d $project && ! -L $project && $(realpath -e -- "$project") == "$project" ]] ||
+        die 'Missing or unsafe project'
+    export FACTORY_PROJECT=$name
+    exec python3 -I "$assets/factory-git.py" status "$project"
+fi
+[[ -d $config/agents && ! -L $config/agents ]] || die 'Invalid agents directory'
 for dir in "$assets" "$assets"/{plugins,skills} "$assets/plugins/secret-guard" "$assets/skills/bash-context-guard"; do
     [[ -d $dir && -r $dir && -x $dir && ! -L $dir ]] || die 'Invalid factory assets directory'
 done
@@ -83,11 +96,6 @@ if config["policies"] != [
 print(config["model"])
 ' "$settings" "$profile" 2>/dev/null) || die 'Invalid factory profile or Python 3 unavailable'
 
-helper=/opt/factory-git.py
-if [[ -n $name ]]; then
-    [[ -s $assets/factory-git.py && -f $assets/factory-git.py && -r $assets/factory-git.py &&
-        ! -L $assets/factory-git.py ]] || die 'Missing or invalid Git helper'
-fi
 import_args=(-e GIT_ALLOW_PROTOCOL=https)
 if [[ $action == from ]]; then
     source_repo=$(realpath -e -- "$source_repo") || die 'Missing local repository'

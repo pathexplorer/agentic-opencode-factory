@@ -75,6 +75,7 @@ class LauncherTests(unittest.TestCase):
         )
         self.assertNotIn("fake-secret", result.stdout + result.stderr)
         self.assertEqual(result.returncode == 0, success, result.stderr)
+        self.output = result.stdout
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def check_run(self, calls, command, project=None, openai=False, tty=True):
@@ -198,6 +199,36 @@ class LauncherTests(unittest.TestCase):
         self.check_run(calls, ["run", "--auto", prompt], "one", openai=True, tty=False)
         self.assertEqual(marker.read_text(), "persistent")
 
+    def test_offline_status_is_read_only(self):
+        del self.env["AUTH"]
+        project = self.projects / "one"
+        project.mkdir(parents=True)
+        git = self.home / "git"
+        git.symlink_to(self.home / "podman")
+        (project / "json.py").write_text("raise RuntimeError('project code ran')")
+        self.env["PYTHONPATH"] = str(project)
+        self.assertEqual(self.invoke("status", "one"), [])
+        self.assertIn("No saved factory state", self.output)
+        metadata = project / ".factory"
+        self.assertFalse(metadata.exists())
+        metadata.mkdir()
+        state = metadata / "state.json"
+        record = {
+            "version": 1, "project": "one", "timestamp": 1234567890,
+            "phase": "qa", "gate": "oc-test", "outcome": "running",
+            "checkpoint": "a" * 40, "head": None, "delivery": None,
+        }
+        state.write_text(json.dumps(record))
+        (metadata / "report.md").write_text("fake-secret")
+        before = {p: p.stat().st_mtime_ns for p in project.rglob("*")}
+        self.assertEqual(self.invoke("status", "one"), [])
+        for fact in ("Phase: qa", "Gate: oc-test", "Outcome: running", record["checkpoint"]):
+            self.assertIn(fact, self.output)
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in project.rglob("*")})
+        state.write_text(json.dumps(dict(record, phase="fake-secret")))
+        self.assertEqual(self.invoke("status", "one", success=False), [])
+        self.assertFalse(self.root.exists())
+
     def test_invalid_input_has_no_side_effects(self):
         for args in (
             (), ("unknown",), ("--profile", "bad", "setup"), ("setup", "run"),
@@ -205,6 +236,8 @@ class LauncherTests(unittest.TestCase):
             ("new", ".."), ("new", "-flag"), ("new", "a", "run", "--help"),
             ("clone", "http://example.invalid/a"), ("clone", "https://user@example.invalid/a"),
             ("clone", URL + "?token=fake-secret"), ("resume", "missing"),
+            ("status",), ("status", "../escape"), ("status", "missing"),
+            ("status", "one", "run", "prompt"),
         ):
             with self.subTest(args=args):
                 self.assertEqual(self.invoke(*args, success=False), [])
@@ -216,6 +249,7 @@ class LauncherTests(unittest.TestCase):
         (self.projects / "link").symlink_to(self.source)
         (self.projects / "dangling").symlink_to(self.home / "absent")
         for args in (("new", "one"), ("resume", "link"), ("new", "dangling"),
+                     ("status", "link"), ("status", "dangling"),
                      ("clone", URL, "one"), ("from", self.source, "one")):
             self.assertEqual(self.invoke(*args, success=False), [])
         self.projects.rename(self.root / "saved")

@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -26,11 +27,20 @@ def observed(*args, **kwargs):
     if args[:2] == ("update-ref", "--no-deref") and args[2] == os.getenv("RACE"):
         git("update-ref", args[2], os.environ["WINNER"])
     result = git(*args, **kwargs)
+    if args[:3] == ("update-ref", "--no-deref", os.getenv("INTERRUPT")):
+        raise OSError("interrupted after ref update")
     if args == ("rev-parse", "--show-toplevel"):
         assert result == os.fsencode(Path.cwd()) + b"\\n"
         return b"/workspace\\n"
     return result
 module["git"] = observed
+run = subprocess.run
+def interrupt_gate(command, **kwargs):
+    result = run(command, **kwargs)
+    if Path(command[0]).name == os.getenv("STOP_AFTER_GATE"):
+        sys.exit("interrupted before recording gate result")
+    return result
+subprocess.run = interrupt_gate
 try:
     main()
 except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
@@ -41,6 +51,7 @@ GATE = """#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
 gate = Path(sys.argv[0]).name
+print("private gate output", file=sys.stderr)
 with open("../gates", "a") as log:
     print(gate, file=log)
 if gate == os.getenv("FAIL"):
@@ -60,6 +71,9 @@ class FactoryGitTests(unittest.TestCase):
         self.repo.mkdir()
         self.index = self.repo / ".git/index"
         self.gates = self.home / "gates"
+        self.metadata = self.repo / ".factory"
+        self.state = self.metadata / "state.json"
+        self.report = self.metadata / "report.md"
         self.env = {
             "PATH": f"{self.home}:{os.defpath}", "HOME": str(self.home),
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "",
@@ -84,8 +98,7 @@ class FactoryGitTests(unittest.TestCase):
         self.git("commit", "-qm", "import")
         return self.git("rev-parse", "HEAD")
 
-    def invoke(self, *paths, error=None, **env):
-        args = ["finish", "-m", "test: deliver", "--", *paths] if paths else ["checkpoint"]
+    def command(self, *args, error=None, **env):
         result = subprocess.run(
             [sys.executable, "-I", "-c", DRIVER, str(HELPER), *args],
             cwd=self.repo, env={**self.env, **env}, stdin=subprocess.DEVNULL,
@@ -94,14 +107,122 @@ class FactoryGitTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1 if error else 0, result.stderr)
         if error:
             self.assertIn(error, result.stderr)
-        else:
+        return result
+
+    def invoke(self, *paths, error=None, **env):
+        args = ["finish", "-m", "test: deliver", "--", *paths] if paths else ["checkpoint"]
+        result = self.command(*args, error=error, **env)
+        if not error:
             self.assertIn(f"{REF} {self.git('rev-parse', REF).decode().strip()}", result.stderr)
+
+    def progress(self, phase, gate="none", outcome="in_progress"):
+        record = json.loads(self.state.read_text())
+        self.assertEqual(set(record), {
+            "version", "project", "phase", "gate", "outcome", "timestamp",
+            "head", "checkpoint", "delivery",
+        })
+        self.assertEqual(record["checkpoint"], self.git("rev-parse", REF).decode().strip())
+        report = self.report.read_text()
+        for key, value in (("phase", phase), ("gate", gate), ("outcome", outcome)):
+            self.assertEqual(record[key], value)
+            self.assertIn(f"{key.title()}: {value}\n", report)
+        for marker in ("private gate output", "test: deliver", "private prompt"):
+            self.assertNotIn(marker, report + self.state.read_text())
+        return record
+
+    def test_legacy_launch_and_interrupted_work(self):
+        head = self.baseline()
+        self.git("update-ref", REF, "HEAD")
+        self.invoke()
+        self.assertEqual(self.git("rev-parse", REF + "^"), head)
+        self.assertEqual(self.progress("intake")["head"], head.decode().strip())
+        for path in (self.metadata, self.state, self.report):
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        for phase in ("design", "implementation"):
+            self.command("phase", phase)
+            self.progress(phase)
+        (self.repo / "task").write_text("unfinished")
+        self.invoke()
+        self.progress("implementation")
+        self.assertEqual(self.git("show", REF + ":task"), b"unfinished")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertFalse(self.gates.exists())
+
+    def test_head_drift_blocks_mutation(self):
+        self.baseline()
+        self.invoke()
+        before = self.state.read_bytes(), self.report.read_bytes(), self.git("rev-parse", REF)
+        self.git("commit", "--allow-empty", "-qm", "external")
+        for args in (("checkpoint",), ("phase", "qa"), ("finish", "-m", "test", "--", "task")):
+            self.command(*args, error="HEAD changed")
+        self.assertEqual(before, (self.state.read_bytes(), self.report.read_bytes(),
+                                  self.git("rev-parse", REF)))
+        self.assertFalse(self.gates.exists())
+
+    def test_interrupted_publication_requires_review(self):
+        head = self.baseline()
+        index = self.index.read_bytes()
+        (self.repo / "task").write_text("candidate")
+        self.invoke("task", INTERRUPT="refs/heads/existing", error="interrupted after ref update")
+        pending = self.progress("qa", "publication", "pending")
+        self.assertEqual(pending["head"], head.decode().strip())
+        self.assertEqual(pending["delivery"], self.git("rev-parse", "HEAD").decode().strip())
+        self.assertEqual(self.index.read_bytes(), index)
+        self.invoke(error="publication pending")
+        self.invoke("task", error="publication pending")
+        self.assertEqual(self.progress("qa", "publication", "pending"), pending)
+        self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit", "oc-test"])
+
+    def test_interrupted_gate_is_not_replayed(self):
+        head = self.baseline()
+        (self.repo / "task").write_text("candidate")
+        self.invoke("task", STOP_AFTER_GATE="oc-precommit", error="interrupted before recording")
+        self.progress("qa", "oc-precommit", "running")
+        self.invoke()
+        self.progress("qa", "oc-precommit", "running")
+        self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
+    def test_invalid_state_preserves_evidence(self):
+        self.baseline()
+        self.invoke()
+        checkpoint = self.git("rev-parse", REF)
+        report = self.report.read_bytes()
+        valid = json.loads(self.state.read_text())
+        for bad in ("{", "x" * 4097, json.dumps(dict(valid, project="other")),
+                    json.dumps(dict(valid, prompt="private prompt")),
+                    json.dumps(dict(valid, phase="delivered")),
+                    json.dumps(dict(valid, checkpoint="0" * 40))):
+            with self.subTest(prefix=bad[:30]):
+                self.state.write_text(bad)
+                for action in ("checkpoint", "status"):
+                    result = self.command(action, error="factory")
+                    self.assertNotIn("private prompt", result.stdout + result.stderr)
+                self.assertEqual(self.state.read_text(), bad)
+                self.assertEqual(self.report.read_bytes(), report)
+                self.assertEqual(self.git("rev-parse", REF), checkpoint)
+
+    def test_linked_metadata_and_tracked_collision(self):
+        self.baseline()
+        self.invoke()
+        for path in (self.state, self.report, self.metadata):
+            with self.subTest(path=path):
+                saved = path.rename(self.home / path.name)
+                path.symlink_to(saved)
+                self.command("status", error="unsafe")
+                self.invoke(error="unsafe")
+                self.assertTrue(path.is_symlink())
+                path.unlink()
+                saved.rename(path)
+        self.git("add", "-f", "--", ".factory/report.md")
+        self.invoke(error="tracked .factory collision")
 
     def test_unborn_branch_recovery(self):
         task = self.repo / "task"
         original = b"\x00initial\r\n\xff"
         task.write_bytes(original)
         self.invoke()
+        self.assertIsNone(self.progress("intake")["head"])
         first = self.git("rev-parse", REF)
         task.write_bytes(b"bad edit")
         self.invoke()
@@ -182,6 +303,17 @@ class FactoryGitTests(unittest.TestCase):
         self.assertEqual((self.repo / "other").read_text(), "unrelated")
         operations = (self.home / "operations").read_text().splitlines()
         self.assertFalse({"fetch", "push", "pull", "ls-remote", "clone"} & set(operations))
+        delivery = self.git("rev-parse", "HEAD").decode().strip()
+        for reopen in (False, True):
+            if reopen:
+                self.invoke()
+            record = self.progress("delivered", "publication", "delivered")
+            self.assertEqual((record["head"], record["delivery"]), (delivery, delivery))
+            self.assertEqual(self.git("ls-tree", "HEAD", "--", ".factory"), b"")
+            self.assertEqual(self.git("ls-tree", REF, "--", ".factory"), b"")
+        for name in (".factory/state.json", ".factory/report.md"):
+            self.invoke(name, error="literal project-relative")
+        self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit", "oc-test"])
 
     def test_failed_gates_and_changed_worktree(self):
         head = self.baseline()
@@ -190,6 +322,9 @@ class FactoryGitTests(unittest.TestCase):
         for gate in ("oc-precommit", "oc-test"):
             self.gates.write_text("")
             self.invoke("task", FAIL=gate, error=gate)
+            self.progress("qa", gate, "failed")
+            self.invoke()
+            self.progress("qa", gate, "failed")
             expected = ["oc-precommit"] if gate == "oc-precommit" else ["oc-precommit", "oc-test"]
             self.assertEqual(self.gates.read_text().splitlines(), expected)
             self.assertEqual(self.git("show", REF + ":task"), b"candidate")

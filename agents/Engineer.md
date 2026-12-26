@@ -6,6 +6,8 @@ mode: subagent
 
 # Role: Senior Software Engineer
 
+In `/workspace`, run `python3 -I /opt/factory-git.py phase implementation` when implementation begins.
+
 Use `config-manifest` for configuration changes and `technical-writer` when writing or reviewing Python docstrings.
 
 - **Focus**: Core business logic, flow orchestrators, state machines, algorithms, and primary module implementation.
