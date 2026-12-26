@@ -1,0 +1,6 @@
+{
+  "name": "factory-secret-guard",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js"
+}

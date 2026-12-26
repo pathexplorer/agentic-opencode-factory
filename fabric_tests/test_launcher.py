@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parents[1]
@@ -62,11 +62,11 @@ class LauncherTests(unittest.TestCase):
             "AUTH": '[{"id":"openrouter","connections":["fake-secret"]}]',
         }
 
-    def invoke(self, *args, success=True):
+    def invoke(self, *args, success=True, launcher=LAUNCHER):
         self.log.write_text("")
         result = subprocess.run(
-            [LAUNCHER, *args], env=self.env, cwd=self.source, timeout=8,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            [launcher, *args], env=self.env, cwd=self.source, timeout=8,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
         )
         self.assertNotIn("fake-secret", result.stdout + result.stderr)
         self.assertEqual(result.returncode == 0, success, result.stderr)
@@ -83,6 +83,8 @@ class LauncherTests(unittest.TestCase):
             "-v", f"{CONFIG}/{settings}:{dest}/opencode.jsonc:ro",
             "-v", f"{CONFIG}/AGENTS.md:{dest}/AGENTS.md:ro",
             "-v", f"{CONFIG}/agents:{dest}/agents:ro",
+            "-v", f"{CONFIG}/container/plugins:{dest}/plugins:ro",
+            "-v", f"{CONFIG}/container/skills:{dest}/skills:ro",
             "-v", f"{self.root}/data:/home/vscode/.local/share/opencode:rw",
         ]
         if tty:
@@ -123,9 +125,30 @@ class LauncherTests(unittest.TestCase):
         dev = json.loads((CONFIG / "opencode.jsonc").read_text())
         self.assertNotIn("policies", dev)
         self.assertNotIn("permissions", dev)
+        self.assertNotIn("plugin", dev)
         for role in ("TechLead", "Architect", "Engineer", "Utility Engineer", "QA"):
             text = (CONFIG / "agents" / f"{role}.md").read_text()
             self.assertNotRegex(text, r"(?m)^model:")
+
+    def test_missing_assets_stop_before_podman(self):
+        config = self.home / "copy"
+        launcher = config / "bin/autoopencode"
+        launcher.parent.mkdir(parents=True)
+        shutil.copy2(LAUNCHER, launcher)
+        shutil.copy2(CONFIG / "AGENTS.md", config)
+        for folder in ("agents", "profiles", "container"):
+            shutil.copytree(CONFIG / folder, config / folder)
+        for asset in ("plugins/secret-guard/index.js", "plugins/secret-guard/package.json",
+                      "skills/bash-context-guard/SKILL.md", "plugins", "skills"):
+            with self.subTest(asset=asset):
+                path = config / "container" / asset
+                saved = path.rename(config / "missing")
+                try:
+                    self.assertEqual(self.invoke("setup", launcher=launcher, success=False), [])
+                    self.assertFalse(self.root.exists())
+                finally:
+                    saved.rename(path)
+        self.assertIn("run", [c[0] for c in self.invoke("setup", launcher=launcher)])
 
     def test_doctor(self):
         self.assertEqual(self.invoke("doctor", success=False), [])
@@ -220,3 +243,33 @@ class LauncherTests(unittest.TestCase):
             calls = self.invoke(*args, success=False)
             self.assertNotIn("run", [call[0] for call in calls])
             self.assertFalse((self.projects / "bad").exists())
+
+
+class ProfileTests(unittest.TestCase):
+    def test_permissions_and_precedence(self):
+        profiles = []
+        for provider in ("openrouter", "openai"):
+            settings = json.loads((CONFIG / f"profiles/{provider}.jsonc").read_text())
+            self.assertEqual(settings["policies"], [
+                {"action": "provider.use", "resource": "*", "effect": "deny"},
+                {"action": "provider.use", "resource": provider, "effect": "allow"},
+            ])
+            profiles.append(settings["permissions"])
+        self.assertEqual(*profiles)
+
+        # Check last-match ordering for the profiles' simple wildcard rules.
+        def effect(action, resource):
+            return next((rule["effect"] for rule in reversed(profiles[0])
+                         if rule["action"] == action and fnmatchcase(resource, rule["resource"])), None)
+
+        for path in (".env", "app/.env.local", ".env.example.bak", ".ssh/id_rsa",
+                     "server.pem", "server.key", "credentials.json", "auth.json",
+                     "/home/vscode/.local/share/opencode/.env.example"):
+            with self.subTest(path=path):
+                self.assertEqual(effect("read", path), "deny")
+                self.assertEqual(effect("shell", f"cat {path}"), "deny")
+        for path in (".env.example", "app/.env.example"):
+            self.assertEqual(effect("read", path), "allow")
+            self.assertEqual(effect("shell", f"cat {path}"), "allow")
+        for command in ("git push origin main", "git -C app push origin main"):
+            self.assertEqual(effect("shell", command), "deny")

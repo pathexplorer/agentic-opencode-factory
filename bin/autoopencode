@@ -62,7 +62,12 @@ production=$HOME/Factory/projects
 project=$production/$name
 [[ $HOME == /* && $root$config != *:* ]] || die 'Invalid mount path'
 [[ -d $config/agents && ! -L $config/agents ]] || die 'Invalid agents directory'
-for file in "$settings" "$config/AGENTS.md" "$config"/agents/{TechLead,Architect,Engineer,QA,"Utility Engineer"}.md; do
+assets=$config/container
+for dir in "$assets" "$assets"/{plugins,skills} "$assets/plugins/secret-guard" "$assets/skills/bash-context-guard"; do
+    [[ -d $dir && -r $dir && -x $dir && ! -L $dir ]] || die 'Invalid factory assets directory'
+done
+for file in "$settings" "$config/AGENTS.md" "$config"/agents/{TechLead,Architect,Engineer,QA,"Utility Engineer"}.md \
+    "$assets/plugins/secret-guard"/{index.js,package.json} "$assets/skills/bash-context-guard/SKILL.md"; do
     [[ -f $file && -r $file && -s $file && ! -L $file ]] || die 'Missing or invalid factory configuration'
 done
 
@@ -115,6 +120,8 @@ args=(run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false
     -v "$settings:$dest/opencode.jsonc:ro"
     -v "$config/AGENTS.md:$dest/AGENTS.md:ro"
     -v "$config/agents:$dest/agents:ro"
+    -v "$assets/plugins:$dest/plugins:ro"
+    -v "$assets/skills:$dest/skills:ro"
     -v "$data:$home/.local/share/opencode:rw")
 if [[ $action == doctor ]]; then
     podman info >/dev/null 2>&1 || die 'Podman unavailable'

@@ -130,7 +130,7 @@ hidden `.import.*` directories for manual review.
 
 | Host path | Container path | Purpose |
 |---|---|---|
-| Selected config, `agents/`, `AGENTS.md` | `/home/vscode/.config/opencode/` | Read-only factory settings |
+| Selected config, `agents/`, `AGENTS.md`, `container/plugins/`, `container/skills/` | `/home/vscode/.config/opencode/` | Read-only factory settings, credential guard and shell guidance |
 | `~/.local/share/opencode-factory/data` | `/home/vscode/.local/share/opencode` | Writable credentials and sessions shared by both profiles |
 | `~/Factory/projects/NAME` | `/workspace` | Only the selected project, writable |
 
@@ -138,6 +138,13 @@ Every invocation uses `--standalone` for a private OpenCode server and Podman's
 default rootless network. Both profiles disable update checks, limit tool output
 to 51,200 bytes or 2,000 lines and deny direct `git push` shell commands.
 These command rules do not prevent arbitrary code from using the network.
+
+Both profiles deny common credential paths. The plugin checks direct tool
+targets, shell references and key signatures in small text reads (up to
+256 KiB). Keep `.env.example` limited to placeholders. The shell skill
+recommends timeouts, closed stdin for dry runs and a 20,000-byte output cap.
+Use trusted projects only: arbitrary code and indirect searches can still
+expose credentials in the shared writable store.
 
 Podman removes the container on exit. The launcher ignores personal OpenCode
 path overrides and never mounts the caller's directory by default, sibling
