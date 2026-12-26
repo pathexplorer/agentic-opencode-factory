@@ -8,6 +8,8 @@ mode: subagent
 
 - **Focus**: Unit and integration tests, docstrings, `README.md` maintenance, environment templates (`.env.example`).
 - **Rules**:
+  - For configuration changes, use `config-manifest` to verify names against safe templates and code references only. Verify that the manifest contains no values.
+  - Use `technical-writer` to check Python docstring accuracy and coverage when relevant.
   - Generate comprehensive tests with appropriate mocks for external service dependencies.
   - Ensure documentation and code comments remain accurate and aligned with code updates.
   - DO NOT modify implementation files — only tests, docs, and config files.

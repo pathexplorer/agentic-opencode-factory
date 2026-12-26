@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Review factory skills against their host sources."""
+
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = ROOT / "skills-baseline.json"
+COPY = "technical-writer"
+SKILLS = ("bash-context-guard", "config-manifest", COPY)
+DIRS = {
+    "source": Path.home() / ".config/opencode/skills",
+    "factory": ROOT / "container/skills",
+}
+
+
+def read(path):
+    """Reject links anywhere in the path and avoid opening special files."""
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError(f"unsafe path: {path}")
+    data = path.read_bytes()
+    if not data.decode("utf-8").strip() or b"\0" in data:
+        raise ValueError(f"invalid text: {path}")
+    return data
+
+
+def unique(pairs):
+    """Reject ambiguous JSON objects."""
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate baseline key")
+    return dict(pairs)
+
+
+def baseline(data):
+    """Validate all reviewed hashes before considering a write."""
+    entries = json.loads(data, object_pairs_hook=unique)
+    if not isinstance(entries, dict) or set(entries) != set(SKILLS):
+        raise ValueError("invalid baseline skills")
+    for name, pair in entries.items():
+        if not isinstance(pair, dict) or pair.keys() != DIRS.keys() or any(
+            not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h)
+            for h in pair.values()
+        ):
+            raise ValueError(f"invalid baseline: {name}")
+    if len(set(entries[COPY].values())) != 1:
+        raise ValueError("technical-writer baseline hashes must match")
+    return entries
+
+
+def replace(path, data, snapshot):
+    """Recheck the complete snapshot immediately before each rename."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        staged = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            os.fchmod(tmp.fileno(), path.stat().st_mode & 0o777)
+            for file, expected in snapshot.items():
+                if read(file) != expected:
+                    raise ValueError(f"concurrent edit: {file}")
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+    snapshot[path] = data
+
+
+def sync(mode):
+    """Report each side independently and apply only eligible upstream edits."""
+    snapshot = {BASE: read(BASE)}
+    reviewed = baseline(snapshot[BASE])
+    pending = False
+    for name in SKILLS:
+        paths = {side: root / name / "SKILL.md" for side, root in DIRS.items()}
+        contents = {side: read(path) for side, path in paths.items()}
+        snapshot.update({path: contents[side] for side, path in paths.items()})
+        hashes = {k: hashlib.sha256(v).hexdigest() for k, v in contents.items()}
+        upstream = hashes["source"] != reviewed[name]["source"]
+        local = hashes["factory"] != reviewed[name]["factory"]
+        print(f"{name}: upstream={'changed' if upstream else 'clean'} "
+              f"local={'changed' if local else 'clean'}")
+        if not (upstream or local):
+            continue
+        if mode == "--diff":
+            lines = [contents[k].decode().splitlines(True) for k in ("factory", "source")]
+            for line in difflib.unified_diff(*lines, f"factory/{name}/SKILL.md",
+                                             f"host/{name}/SKILL.md"):
+                print(line, end="" if line.endswith("\n") else "\n\\ No newline at end of file\n")
+        # COPY is last, so every input has passed preflight at this point.
+        if mode == "--apply" and name == COPY and upstream and not local:
+            replace(paths["factory"], contents["source"], snapshot)
+            reviewed[name] = dict.fromkeys(DIRS, hashes["source"])
+            replace(BASE, (json.dumps(reviewed, indent=2) + "\n").encode(), snapshot)
+            print(f"{name}: applied")
+        else:
+            pending = True
+    return int(pending)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for flag in ("--check", "--diff", "--apply"):
+        parser.add_argument(flag, dest="modes", action="append_const", const=flag)
+    modes = parser.parse_args().modes or []
+    if len(modes) != 1:
+        parser.error("choose exactly one of --check, --diff, --apply")
+    try:
+        sys.exit(sync(modes[0]))
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(2, f"oc-sync: {error}\n")

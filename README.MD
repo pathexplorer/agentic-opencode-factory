@@ -193,6 +193,35 @@ projects, host Git credentials or the entire factory checkout. No ports are publ
 
 ---
 
+## Reviewing factory skills
+
+Run these commands manually from the factory checkout on the host (Python 3):
+
+```sh
+bin/oc-sync --check  # Compare host and factory hashes with the reviewed baseline
+bin/oc-sync --diff   # Also show changed pairs, factory to host
+bin/oc-sync --apply  # Copy eligible technical-writer changes and update its hashes
+```
+
+`--check` and `--diff` are read-only. Exit codes: **0** clean or fully
+applied, **1** changes pending review, **2** input or operation error.
+Only `technical-writer` can be copied, and only when its host source changed
+and its factory file is unchanged. Review the diff before applying. Local
+edits remain pending, including when both sides changed.
+
+`bash-context-guard` and `config-manifest` are always review-only. Port safe
+changes by hand, preserving shell output limits and the names-only configuration
+inventory. For each reviewed skill, compare the two `SKILL.md` files and run
+`sha256sum` on each. In `skills-baseline.json`, set `source` to the digest
+from `~/.config/opencode/skills/<name>/SKILL.md` and `factory` to the digest
+from `container/skills/<name>/SKILL.md`. For `technical-writer`, reconcile
+edits until both files match byte for byte. Repeat `--check` and review the
+Git diff. Each replacement is atomic separately; if the baseline write fails
+after a copy, verify both files and reconcile the hashes manually.
+
+The launcher and `doctor` run independently of sync. Containers receive only
+the read-only factory skills directory. Agents and plugins never run sync.
+
 ## Repository Structure
 
 ```
@@ -210,6 +239,7 @@ projects, host Git credentials or the entire factory checkout. No ports are publ
 │   ├── QA.md              # Tests, docs, validation
 │   └── Utility Engineer.md # Boilerplate, schemas, helpers
 ├── bin/
+│   ├── oc-sync            # Manual host skill review
 │   └── autoopencode       # Entry point: auto-detects its location, builds image, launches opencode
 ├── scripts/
 │   ├── oc-env-check       # Verify Python, uv, disk space, workspace
