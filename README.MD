@@ -4,7 +4,7 @@
 
 A self-contained OpenCode configuration that doubles as a git repository. Clone it once — get a fully autonomous multi-agent coding environment with containerized execution, lint pipelines, and a hub-and-spoke agent workflow.
 
-Everything runs inside a Podman container. No language toolchains, no npm, no pip — just Podman and git on the host.
+OpenCode and the development tools run inside Podman. The Linux host needs Bash, Git and Podman.
 
 ---
 
@@ -26,40 +26,25 @@ Host (Kubuntu 26.04)
 - `gcc`, `make`, `build-essential`, `python3-dev`, `libssl-dev`, `libffi-dev`
 - `git`, `curl`, `bash`, coreutils
 - `nodejs` 20 + `npm`
-- `opencode` CLI (v1.18.4)
+- `opencode` CLI (latest GitHub release by default when building the image)
 - Factory scripts at `/opt/oc-scripts/` (in PATH)
 
 ---
 
 ## Prerequisites
 
-The container reuses your host's OpenCode data directory (`~/.local/share/opencode`) as the **source of truth for API keys and credentials**.
+- Linux on x86_64 or ARM64, with Bash, Git and rootless Podman.
+- Network access and several GB of free disk space for the first image build.
+- A DeepSeek API key for the bundled agents, unless you already have DeepSeek connected in your OpenCode data directory.
 
-### Scenario A (Recommended): Install OpenCode on the host
+On Kubuntu, install any missing packages and verify Podman as your normal user:
 
-```bash
-# Install opencode CLI on the host
-curl -fsSL https://opencode.ai/install.sh | bash
-
-# Set up your API keys once
-opencode config
-
-# Verify
-opencode --version
+```sh
+sudo apt install bash git podman
+podman info
 ```
 
-Your credentials are usable both on the host and inside the container — no duplication.
-
-### Scenario B: No host OpenCode
-
-You can skip the host install, but you will need to re-enter API keys **inside each container session** (the container runs with `--rm`, so nothing persists). Not recommended.
-
-### System Requirements
-
-- **Podman**: Container runtime (Docker not tested; `--userns=keep-id` is Podman-specific)
-- **bash**: All scripts are bash-based
-- **Git**: For cloning the repository
-- **Disk space**: ~2 GB for the container image
+Installing OpenCode on the host is optional. The launcher shares `~/.local/share/opencode` with the container by default.
 
 ### Platform Support
 
@@ -73,27 +58,40 @@ You can skip the host install, but you will need to re-enter API keys **inside e
 
 ## Quick Start
 
-```bash
-# 1. Clone anywhere
-git clone https://github.com/anomalyco/opencode-factory ~/path/to/opencode-factory
+### 1. Clone the factory and prepare the data directory
 
-# 2. Optional: add to PATH for convenience
-echo 'export PATH="$PATH:$HOME/path/to/opencode-factory/bin"' >> ~/.bashrc
-source ~/.bashrc
-
-# 3. Navigate to your project and run
-cd ~/my-project
-autoopencode
+```sh
+git clone https://github.com/pathexplorer/agentic-opencode-factory.git "$HOME/agentic-opencode-factory"
+mkdir -p "$HOME/.local/share/opencode"
 ```
 
-The first run builds the container image (one-time ~2GB download). Subsequent runs launch instantly.
+### 2. Make the launcher available
+
+Run this in your current terminal. To keep it available in new terminals, also add the same line to `~/.zshrc` (Zsh) or `~/.bashrc` (Bash).
+
+```sh
+export PATH="$HOME/agentic-opencode-factory/bin:$PATH"
+```
+
+### 3. Launch from a trusted project
+
+Replace `/path/to/your/project` with your project directory. The launcher enables `--auto` and gives the container write access to the current directory, factory clone and OpenCode data.
+
+```sh
+cd /path/to/your/project && autoopencode
+```
+
+Podman builds `opencode-automation-base` on first launch and reuses it on subsequent runs.
+
+### 4. Connect DeepSeek
+
+If DeepSeek is not already connected, type `/connect` in the OpenCode interface, select **DeepSeek** and enter your API key. Credentials saved in the mounted data directory persist across sessions.
 
 ### Usage Modes
 
 ```bash
 autoopencode              # Interactive mode (opencode --auto)
-autoopencode run          # Non-interactive mode (opencode run --auto)
-autoopencode run "task"   # Pass a task directly
+autoopencode run "task"   # Run a single task (opencode run --auto)
 ```
 
 ### How It Works
@@ -102,7 +100,7 @@ autoopencode run "task"   # Pass a task directly
  Host machine                          Container (--rm)
  ┌──────────────────────────────┐     ┌──────────────────────────────┐
  │                              │     │                              │
- │  ~/path/to/opencode-factory  │────▶│  /home/vscode/.config/opencode│
+ │  ~/agentic-opencode-factory  │────▶│  /home/vscode/.config/opencode│
  │  (config, agents, scripts)   │     │                              │
  │                              │     │                              │
  │  ~/.local/share/opencode     │────▶│  /home/vscode/.local/share/  │
@@ -123,7 +121,7 @@ Three volumes are mounted:
 | `~/.local/share/opencode` | `/home/vscode/.local/share/opencode` | **Credentials**. API keys, MCP server configs, session state |
 | `$(pwd)` | `/workspace` | Your project code |
 
-The container is ephemeral (`--rm`). Only your host project files and OpenCode data persist.
+Podman removes the container on exit (`--rm`). Changes in all three mounted directories persist on the host.
 
 ---
 
@@ -153,7 +151,7 @@ The container is ephemeral (`--rm`). Only your host project files and OpenCode d
 ├── fabric_tests/
 │   └── techlead_example.md # Real session transcript (TechLead feasibility gate demo)
 ├── .gitignore
-└── README_MAIN.MD
+└── README.MD
 ```
 
 ---
@@ -237,7 +235,7 @@ User → TechLead → Architect → TechLead → Engineer → TechLead → QA �
 
 ## Rebuilding the Image
 
-After any change to `Dockerfile` or `scripts/`:
+After changing `Dockerfile` or `scripts/`, run these commands from your project directory:
 ```bash
 podman rmi opencode-automation-base
 autoopencode  # rebuilds and runs
@@ -253,10 +251,12 @@ autoopencode  # rebuilds and runs
 |---|---|---|
 | `OPENCODE_CONFIG_DIR` | Auto-detected from script location | Path to this repo clone |
 | `OPENCODE_DATA_DIR` | `~/.local/share/opencode` | Host OpenCode data directory |
+| `OPENCODE_VERSION` | `latest` | GitHub release tag used at build time. Rebuild the image to change versions. |
 
 ```bash
 # Example: custom data directory
-OPENCODE_DATA_DIR=/some/other/path autoopencode
+mkdir -p "$HOME/.local/share/opencode-factory"
+OPENCODE_DATA_DIR="$HOME/.local/share/opencode-factory" autoopencode
 ```
 
 To change the container image name, set the `IMAGE_NAME` variable in the script.
@@ -281,13 +281,13 @@ Transcript: [`fabric_tests/techlead_example.md`](fabric_tests/techlead_example.m
 
 ## Troubleshooting
 
-**Container fails to start**: Check `podman logs` or run without `--rm -it` to inspect.
+**Container fails to start**: Check the terminal output and verify that the host data directory exists. Podman removes the container on exit.
 
 **pip install fails with C extension errors**: Should not happen with full image. If it does, the package may need additional system libraries — install via `apt-get` inside a running container.
 
 **Agent ignores scripts**: Verify `oc-env-check` runs and shows all tools. The scripts are in `/opt/oc-scripts/` which is in `$PATH`.
 
-**Permission denied on workspace**: The container runs as user `vscode` (UID 1000). Ensure host directory is owned by your user.
+**Permission denied on workspace**: Podman uses `--userns=keep-id`. Check that your host user can write to the mounted directories. The image uses `/home/vscode` (UID 1000) for configuration and data; a different host UID may cause permission issues.
 
 ---
 
