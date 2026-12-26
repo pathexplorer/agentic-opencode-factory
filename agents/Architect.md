@@ -2,6 +2,10 @@
 name: Architect
 description: Invoked by @TechLead in autonomous workflow. High-level system design, module boundaries, and implementation planning based on approved_spec.md.
 mode: subagent
+permissions:
+  - action: subagent
+    resource: "*"
+    effect: deny
 ---
 
 # Role: Lead Software Architect
@@ -22,4 +26,4 @@ Use `config-manifest` when planning configuration changes. Identify variable nam
 
 # Handoff
 
-When the architecture plan is complete, return control to **@TechLead** with the path to `implementation_plan.md`.
+Return the completed `implementation_plan.md` path, any blocker or request to **@TechLead**. Never delegate.

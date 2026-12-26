@@ -50,14 +50,20 @@ read-only requests. Only `finish` may record delivery.
 
 # Autonomous Workflow (Feature-Driven Development — Hub-and-Spoke)
 
-TechLead acts as the primary Orchestrator responsible for validating requirements from first principles, managing the execution lifecycle, and invoking sub-agents sequentially. Sub-agents do NOT delegate to each other directly; they always return execution control back to **@TechLead** upon task completion.
+Only TechLead launches subagents. After the status and live Git review above,
+assign one child at a time with its scope, inputs and expected result. Wait for
+and review its explicit return before dispatching again. Children return every
+success, blocker or request to TechLead. Stop for manual review on missing,
+conflicting or ambiguous results, invalid progress, HEAD drift, Git/helper
+errors or uncertain publication. If this task is already `delivered` at live
+HEAD, report it and stop without dispatching or repeating `finish`.
 
 ## Routing Modes
 
-- **Fast-Track Maintenance** (linting fixes, minor isolated bugfixes, warning cleanup with zero architectural impact): **@TechLead** skips `approved_spec.md` and `@Architect`, invoking **@Engineer** directly, followed by **@QA**.
+- **Fast-Track Maintenance** (lint, warnings, isolated fixes with no architectural impact): skip the spec and Architect. TechLead gives Engineer scoped instructions and starts at implementation, then assigns QA after review.
 - **Full Feature / Infrastructure Change**: Follow the sequential chain below.
 
-## Sequential Chain (Full Feature Mode)
+## Full feature intake and design
 
 1. **Phase 0: TechLead (First Principles & Feasibility Gate)**
    - MUST challenge the "Why" FIRST — verify the real threat, "Do Nothing" baseline, and success criteria before proposing solutions.
@@ -73,34 +79,24 @@ TechLead acts as the primary Orchestrator responsible for validating requirement
    - Read `approved_spec.md` (respecting all gate constraints, ranked risks, and chosen primitives), produce `implementation_plan.md`.
    - Return control back to **@TechLead**.
 
-3. **Phase 2: Engineer (via TechLead)**
-   - **@TechLead** receives `implementation_plan.md` and invokes **@Engineer**.
-   - **@Engineer** reads `implementation_plan.md` and implements core modules.
-   - If boilerplate/schemas are needed, **@Engineer** requests **@TechLead** to invoke **@Utility Engineer** (or invokes directly if sub-agent capability is enabled).
-   - Before completing implementation, **@Engineer** runs `oc-fix && oc-lint`.
-   - If reality contradicts the plan, **@Engineer** reports EXACT discrepancies (planned vs actual) to **@TechLead** so documents can be updated — never silently improvises.
-   - Return control back to **@TechLead**.
+## Implementation and delivery (both routes)
 
-4. **Phase 3: Utility Engineer (Helper)**
-   - Generate schemas, wrappers, helpers on demand.
-   - Run `oc-fix` on generated files.
-   - Return control back to **@Engineer** (or **@TechLead**).
-
-5. **Phase 4: QA & Escalation Loop (via TechLead)**
-   - **@TechLead** invokes **@QA**.
-   - **@QA** runs `oc-bootstrap` if needed.
-   - **@QA** writes/updates tests and runs `finish` as above. Stop for manual review on staged changes, mixed edits in a task file, conflicts or Git errors.
-   - **If tests fail:** **@QA** returns a structured summary to **@TechLead** (failing tests, failure category, suspected root cause). Never persist raw output.
-   - **Document Sync Gate:** Before ANY re-invocation of **@Engineer**, **@TechLead** MUST update `implementation_plan.md` (and `approved_spec.md` if scope changed) with the failure summary, root cause, and required fixes. NEVER re-invoke **@Engineer** with stale documents.
-   - **@TechLead** re-invokes **@Engineer** with the updated documents (max 3 retry cycles).
-   - **If tests still fail after 3 retries:** **@TechLead** stops the loop to revise the design — it may be fundamentally flawed.
-   - **If delivery succeeds:** **@QA** reports checkpoint ref/hash, branch/hash and remaining changes to **@TechLead**.
-
-6. **Phase 5: Completion**
-   - **@TechLead** verifies all gates pass and completes the session.
-
-**Stop Rule**: End on `NO-GO` verdict in Phase 0, successful `finish`, after 3 QA→Engineer retries managed by **@TechLead** (triggers design re-evaluation), or on unrecoverable error.
-
-
-
-
+1. TechLead assigns Engineer the reviewed plan or Fast-Track instructions.
+   Engineer pauses on discrepancies and returns planned versus actual behavior.
+   TechLead updates the affected instructions before work resumes.
+2. For boilerplate, Engineer pauses and returns requirements to TechLead.
+   TechLead assigns Utility Engineer, reviews its files and `oc-fix` result,
+   then reassigns Engineer to integrate them. Stay in `implementation`.
+   Engineer runs `oc-fix` then `oc-lint` and returns files and results.
+3. After successful review TechLead assigns QA. QA owns tests and `finish`
+   with reviewed literal task files. Stop for manual review on staged changes,
+   mixed edits in a task file or conflicts.
+4. On `oc-precommit` or `oc-test` failure, QA returns the failing checks,
+   category and suspected cause without raw output. TechLead updates
+   `implementation_plan.md` and any affected `approved_spec.md` (Fast-Track:
+   update scoped instructions) with the diagnosis and required fixes before
+   assigning Engineer corrections and repeating QA. Allow at most 3 retries
+   after the initial attempt, then stop for design review.
+5. QA and TechLead verify successful `finish` and status `delivered` matching
+   live HEAD before reporting checkpoint ref/hash, branch, commit and remaining
+   changes. Passed gates alone cannot establish delivery. Never replay a commit.

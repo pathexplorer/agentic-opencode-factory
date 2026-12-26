@@ -195,7 +195,7 @@ python3 -I /opt/factory-git.py finish -m "fix: handle empty input" -- src/app.py
 `finish` checkpoints before running `oc-precommit` and `oc-test` in order.
 It requires a clean index and a local branch, rechecks the snapshot and Git
 state, then commits the listed files locally. Unrelated edits remain in place.
-Stop for manual review on failures or mixed edits in the same file. Nothing
+Stop for manual review on Git/helper errors or mixed edits in a task file. Nothing
 is pushed. Use one writer per project; the branch and index updates are
 separate operations, so inspect both after an interruption.
 
@@ -326,8 +326,7 @@ oc-bootstrap
 # 3. After code changes
 oc-fix && oc-lint
 
-# 4. Before completion
-oc-precommit && oc-test
+# 4. QA runs finish with reviewed files (see Local recovery and QA delivery)
 ```
 
 ---
@@ -343,26 +342,33 @@ Subagents inherit the parent session model. Both profiles use these roles:
 | **TechLead** | Primary orchestrator. Validates requirements, challenges assumptions, runs feasibility gates, delegates execution. Never writes code. |
 | **Architect** | Reads `approved_spec.md`, produces `implementation_plan.md`. Focuses on system design and module boundaries. |
 | **Engineer** | Implements core modules based on the architecture plan. Runs lint before handoff. |
-| **QA** | Writes tests, runs `finish` for validation and local delivery. Returns structured failure logs (tests, output, root cause) to TechLead (max 3 retries). |
+| **QA** | Writes tests, runs `finish` for local delivery and returns results or a concise diagnosis to TechLead. |
 | **Utility Engineer** | Fast boilerplate generation: Pydantic schemas, wrappers, helpers. |
 
 ---
 
 ## Autonomous Workflow (Hub-and-Spoke)
 
-```
-User → TechLead → Architect → TechLead → Engineer → TechLead → QA → Done
-                                              ↑              ↓
-                                              └── retry (≤3) ─┘
-```
+Permissions restrict launch targets. Sequencing relies on `AGENTS.md`: only
+TechLead assigns work, one child at a time, and reviews each explicit return.
 
-1. **TechLead** asks clarifying questions, runs Technical Feasibility Gate, produces `approved_spec.md`.
-2. **Architect** produces `implementation_plan.md`.
-3. **Engineer** implements, optionally delegates boilerplate to **Utility Engineer**. If reality contradicts the plan, reports exact discrepancies back to TechLead so docs can be updated.
-4. **QA** writes tests, runs validation. On failure → QA returns structured error logs (failing tests, error output, suspected root cause) → **TechLead updates `implementation_plan.md`** (Document Sync Gate: never re-invoke Engineer with stale docs) → re-invokes Engineer (max 3 cycles).
-5. **TechLead** verifies all gates pass and completes the session.
+- **Full feature:** TechLead confirms intake, checks feasibility and stops on
+  `NO-GO`. After user approval, TechLead writes `approved_spec.md`, assigns
+  Architect and reviews `implementation_plan.md` before assigning Engineer.
+- **Fast-Track:** For isolated maintenance without architectural impact,
+  TechLead gives Engineer scoped instructions, skipping the spec and Architect.
 
-**Stop rule**: `oc-precommit` exits 0 AND `oc-test` exits 0.
+On either route, Engineer can pause and return boilerplate requirements.
+TechLead assigns Utility Engineer, reviews its files and `oc-fix` result,
+then reassigns Engineer to integrate and run `oc-fix` and `oc-lint`.
+After implementation review TechLead assigns QA to write tests and run `finish`.
+For precommit or test failures, TechLead updates the plan and affected spec
+or Fast-Track instructions with QA's diagnosis before assigning fixes and
+repeating QA. After 3 retries beyond the initial attempt, stop for design review.
+
+Delivery requires successful `finish` and `delivered` matching live HEAD.
+Never repeat an existing delivery. Missing or ambiguous returns, invalid state,
+HEAD drift, Git/helper errors or pending publication require manual review.
 
 ---
 
@@ -434,7 +440,7 @@ Transcript: [`fabric_tests/techlead_example.md`](fabric_tests/techlead_example.m
 - **Full Python image over slim**: Avoids random C-compiler failures when agents install packages. ~500MB extra is negligible for dev.
 - **Scripts baked into image**: Single immutable artifact, no bind-mount fragility, no PATH override.
 - **uv for package management**: Faster, deterministic, caches globally in container.
-- **Retry loop (3x) QA→Engineer**: Prevents infinite loops on flaky tests; forces design review after 3 failures.
+- **Retry limit**: TechLead allows three correction cycles after the initial QA attempt.
 - **No `rm -rf` in agents**: Safety rule — use `mv` to trash instead.
 
 ---
