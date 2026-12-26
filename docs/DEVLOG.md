@@ -4,9 +4,10 @@
 > Append-only history. One file per finalized session in `devlog/`.
 > Current truth lives in `README.md`, `TRD.md` and the code — not here.
 
-Finalized: 2 · drafts: 0 · decisions: 7
+Finalized: 3 · drafts: 0 · decisions: 8
 
 | ID | Date | Status | Title | Branch | Commits | Decisions |
 |---|---|---|---|---|---|---|
 | [S-20261226-u3wrdd](devlog/S-20261226-u3wrdd.md) | 2026-12-26 | done | Modernize automation factory from personal OpenCode config | main | `30de5ec`, `267d376`, `c777583`, `d9e5502`, `096eeef`, `f04ff57` | [D-0001](decisions/D-0001-project-scoped-bind-mount.md), [D-0002](decisions/D-0002-private-factory-credential-store.md), [D-0003](decisions/D-0003-provider-pinned-profile-files.md), [D-0004](decisions/D-0004-local-checkpoints-gated-local-delivery.md), [D-0005](decisions/D-0005-layered-secret-and-output-guards.md), [D-0006](decisions/D-0006-reviewed-skill-sync-baseline.md) |
 | [S-20261226-4eee21](devlog/S-20261226-4eee21.md) | 2026-12-26 | done | Restrict factory delegation to TechLead and verify QA handoffs | main | `34f159b` | [D-0007](decisions/D-0007-techlead-delegation.md) |
+| [S-20261226-tbdu3l](devlog/S-20261226-tbdu3l.md) | 2026-12-26 | done | Fail factory validation on installation errors, missing tools and failed checks | main | `bbaf63a` | [D-0008](decisions/D-0008-require-project-validation-tools.md) |
