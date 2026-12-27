@@ -270,10 +270,13 @@ Only `technical-writer` can be copied, and only when its host source changed
 and its factory file is unchanged. Review the diff before applying. Local
 edits remain pending, including when both sides changed.
 
-`bash-context-guard` and `config-manifest` are always review-only. Port safe
-changes by hand, preserving shell output limits and the names-only configuration
-inventory. For each reviewed skill, compare the two `SKILL.md` files and run
-`sha256sum` on each. In `skills-baseline.json`, set `source` to the digest
+`bash-context-guard`, `config-manifest`, and `invariant-audit` are always
+review-only. `invariant-audit` guides evidence-based reviews in both the factory
+and the solo `/audit` command. If the solo copy is missing, review the factory
+`container/skills/invariant-audit/SKILL.md` and install a copy at
+`~/.config/opencode/skills/invariant-audit/SKILL.md` before running sync.
+Port later changes by hand. For each reviewed skill, compare the two `SKILL.md`
+files and run `sha256sum` on each. In `skills-baseline.json`, set `source` to the digest
 from `~/.config/opencode/skills/<name>/SKILL.md` and `factory` to the digest
 from `container/skills/<name>/SKILL.md`. For `technical-writer`, reconcile
 edits until both files match byte for byte. Repeat `--check` and review the
@@ -282,6 +285,26 @@ after a copy, verify both files and reconcile the hashes manually.
 
 The launcher and `doctor` run independently of sync. Containers receive only
 the read-only factory skills directory. Agents and plugins never run sync.
+
+### Shared guard acceptance check
+
+Run the probe in the existing factory image with networking disabled. It uses
+synthetic files and a local mock provider to check denials, safe reads, and skill
+loading. The solo variant also checks that the guard log omits raw arguments.
+
+```sh
+podman run --rm --network=none --pull=never \
+  -v "$PWD/fabric_tests/offline_guard.py:/probe.py:ro" \
+  -v "$PWD/container/plugins:/home/vscode/.config/opencode/plugins:ro" \
+  -v "$PWD/container/skills:/home/vscode/.config/opencode/skills:ro" \
+  opencode-automation-base python3 -I /probe.py
+
+podman run --rm --network=none --pull=never \
+  -v "$PWD/fabric_tests/offline_guard.py:/probe.py:ro" \
+  -v "$HOME/.config/opencode/plugins/secret-guard.ts:/solo/plugins/secret-guard.ts:ro" \
+  -v "$HOME/.config/opencode/skills/invariant-audit/SKILL.md:/solo/skills/invariant-audit/SKILL.md:ro" \
+  opencode-automation-base python3 -I /probe.py --solo-config /solo
+```
 
 ## Repository Structure
 

@@ -40,6 +40,8 @@ python3 -I /opt/factory-git.py phase design
 If a command fails, return the blocker to TechLead before writing the plan.
 
 Use `config-manifest` when planning configuration changes. Identify variable names and consumers from safe templates and code references only.
+Use `invariant-audit` to trace the proposed design's guarantees and identify
+counterexamples and acceptance checks for the plan.
 
 - **Input**: Receives `approved_spec.md` from **@TechLead** as the sole specification.
 - **Focus**: High-level system architecture, component boundaries, execution flows, failure modes, and API/interface contracts.

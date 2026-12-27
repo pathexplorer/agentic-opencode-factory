@@ -10,7 +10,7 @@ from pathlib import Path
 
 COMMAND = Path(__file__).resolve().parents[1] / "bin/oc-sync"
 WRITER = "technical-writer"
-ADAPTED = ("bash-context-guard", "config-manifest")
+REVIEW_ONLY = ("bash-context-guard", "config-manifest", "invariant-audit")
 UPDATE = b"new writer\r\nno final newline"
 
 
@@ -31,7 +31,7 @@ class SyncTests(unittest.TestCase):
         self.source = self.host / WRITER / "SKILL.md"
         self.target = self.factory / WRITER / "SKILL.md"
         self.entries = {}
-        for name in (*ADAPTED, WRITER):
+        for name in (*REVIEW_ONLY, WRITER):
             pair = {}
             for side, root in (("source", self.host), ("factory", self.factory)):
                 path = root / name / "SKILL.md"
@@ -119,18 +119,20 @@ class SyncTests(unittest.TestCase):
                     )
             self.source.write_bytes(UPDATE)
 
-    def test_adapted_edits_stay_pending_across_writer_update(self):
-        (self.host / ADAPTED[0] / "SKILL.md").write_bytes(b"upstream\n")
-        (self.factory / ADAPTED[1] / "SKILL.md").write_bytes(b"local\n")
+    def test_review_only_edits_stay_pending_across_writer_update(self):
+        (self.host / "bash-context-guard" / "SKILL.md").write_bytes(b"upstream\n")
+        (self.factory / "config-manifest" / "SKILL.md").write_bytes(b"local\n")
+        (self.host / "invariant-audit" / "SKILL.md").write_bytes(b"unreviewed audit instructions\n")
         self.source.write_bytes(UPDATE)
         self.invoke("--apply", status=1, changed=(self.target, self.base))
         self.assertEqual(self.target.read_bytes(), UPDATE)
         entries = json.loads(self.base.read_bytes())
-        for name in ADAPTED:
+        for name in REVIEW_ONLY:
             self.assertEqual(entries[name], self.entries[name])
         report = self.invoke("--apply", status=1).stdout
-        self.assertIn(f"{ADAPTED[0]}: upstream=changed local=clean", report)
-        self.assertIn(f"{ADAPTED[1]}: upstream=clean local=changed", report)
+        self.assertIn("bash-context-guard: upstream=changed local=clean", report)
+        self.assertIn("config-manifest: upstream=clean local=changed", report)
+        self.assertIn("invariant-audit: upstream=changed local=clean", report)
 
     def test_invalid_baselines_block_apply(self):
         self.source.write_bytes(UPDATE)
@@ -158,7 +160,7 @@ class SyncTests(unittest.TestCase):
                 self.invoke("--apply", status=2)
                 path.unlink()
                 saved.rename(path)
-        adapted = self.host / ADAPTED[0] / "SKILL.md"
+        adapted = self.host / "invariant-audit" / "SKILL.md"
         for data in (b" ", b"\xff", b"text\0"):
             adapted.write_bytes(data)
             self.invoke("--apply", status=2)

@@ -16,6 +16,8 @@ assignment is to return boilerplate requirements, record the phase before
 that handoff.
 
 Use `config-manifest` for configuration changes and `technical-writer` when writing or reviewing Python docstrings.
+Use `invariant-audit` for targeted checks when implementation changes a
+guarantee identified in the plan.
 
 - **Focus**: Core business logic, flow orchestrators, state machines, algorithms, and primary module implementation.
 - **Rules**:

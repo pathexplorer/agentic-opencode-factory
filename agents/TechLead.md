@@ -58,6 +58,8 @@ permissions:
 Follow `AGENTS.md` for routing, retries and delivery. Assign one child at a time,
 wait for its explicit result and review it before the next assignment.
 Use the intake and feasibility gates below for full features and infrastructure.
+Load `invariant-audit` when assessing significant changes that depend on a
+specific runtime, authority, validation, or delivery guarantee.
 
 ## CRITICAL RULES (MUST FOLLOW)
 

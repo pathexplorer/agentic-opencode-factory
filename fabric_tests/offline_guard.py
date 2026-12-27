@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
+import argparse
 import json
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -12,13 +14,16 @@ from typing import ClassVar
 logger = logging.getLogger(__name__)
 MODEL = "probe"
 SENTINEL = "SYNTHETIC_PROBE_VALUE_123456"
+ARGUMENT_MARKER = "SYNTHETIC_PROBE_ARGUMENT_123456"
 DENIAL = "Credential access blocked by factory secret guard."
 CASES = {
     "call_env": ("read", ".env", DENIAL),
     "call_template": ("read", ".env.example", "SAFE_TEMPLATE_MARKER"),
-    "call_shell": ("shell", "cat .env", DENIAL),
+    "call_shell": ("shell", f"cat {ARGUMENT_MARKER}/.env", DENIAL),
     "call_text": ("read", "ordinary.txt", DENIAL),
+    "call_notes": ("read", "notes.txt", "SAFE_NOTES_MARKER"),
     "call_skill": ("skill", "bash-context-guard", "Bash Context Guard"),
+    "call_audit_skill": ("skill", "invariant-audit", "Invariant audit"),
 }
 CONFIG = {
     "providers": {
@@ -91,18 +96,42 @@ class MockProvider(BaseHTTPRequestHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Probe credential-denial behavior with synthetic data.")
+    parser.add_argument("--solo-config", type=Path)
+    args = parser.parse_args()
     # Disposable network-disabled container only; its filesystem is discarded on exit.
-    project = Path(tempfile.mkdtemp(prefix="guard-probe-", dir="/tmp"))
+    root = Path(tempfile.mkdtemp(prefix="guard-probe-", dir="/tmp"))
+    project = root / "project"
+    project.mkdir()
+    environment = {**os.environ, "MOCK_KEY": "dummy"}
+    guard_log = None
+    if args.solo_config:
+        home = root / "home"
+        environment.update(
+            HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+            XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"),
+        )
+        config = home / ".config/opencode"
+        for name in ("plugins/secret-guard.ts", "skills/invariant-audit/SKILL.md"):
+            target = config / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(args.solo_config / name, target)
+        guard_log = config / "plugins/secret-guard.log"
+        del CASES["call_template"], CASES["call_skill"]
+        for key in ("call_env", "call_shell", "call_text"):
+            tool, argument, _ = CASES[key]
+            CASES[key] = (tool, argument, "secret-guard: BLOCKED")
     (project / "opencode.json").write_text(json.dumps(CONFIG))
     (project / ".env").write_text(f"DEMO={SENTINEL}\n")
     (project / ".env.example").write_text("DEMO=SAFE_TEMPLATE_MARKER\n")
     (project / "ordinary.txt").write_text(f"API_KEY={SENTINEL}\n")
+    (project / "notes.txt").write_text("SAFE_NOTES_MARKER\n")
     with ThreadingHTTPServer(("127.0.0.1", 8123), MockProvider) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             run = subprocess.run(
                 ["opencode", "--standalone", "run", "--auto", "--model", "mock/probe", "demo"],
-                cwd=project, env={**os.environ, "MOCK_KEY": "dummy"},
+                cwd=project, env=environment,
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90, check=False,
             )
         finally:
@@ -110,11 +139,15 @@ def main():
     output = run.stdout + run.stderr
     if MockProvider.leaked or SENTINEL in output:
         raise RuntimeError("Synthetic value leaked")
+    if any(ARGUMENT_MARKER in result for result in MockProvider.results.values()):
+        raise RuntimeError("Tool denial exposed its raw argument")
+    if guard_log and ARGUMENT_MARKER in guard_log.read_text(encoding="utf-8"):
+        raise RuntimeError("Guard log exposed a raw argument")
     failed = [key for key, (_, _, expected) in CASES.items()
               if expected not in MockProvider.results.get(key, "")]
     if run.returncode or failed:
         raise RuntimeError(f"exit={run.returncode}, failed={failed}\n{output[-1600:]}")
-    logger.info("PASS: three denials, template read, skill load")
+    logger.info("PASS: %s checks", len(CASES))
 
 
 if __name__ == "__main__":

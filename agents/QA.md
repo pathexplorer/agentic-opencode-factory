@@ -16,6 +16,8 @@ Return sanitized failure summaries; never save raw shell output or replay a stop
 
 - **Focus**: Unit and integration tests, docstrings, `README.md` maintenance, environment templates (`.env.example`).
 - **Rules**:
+  - Load `invariant-audit` to turn guarantees affected by the change into
+    counterexamples and regression tests.
   - For configuration changes, use `config-manifest` to verify names against safe templates and code references only. Verify that the manifest contains no values.
   - Use `technical-writer` to check Python docstring accuracy and coverage when relevant.
   - Generate comprehensive tests with appropriate mocks for external service dependencies.
