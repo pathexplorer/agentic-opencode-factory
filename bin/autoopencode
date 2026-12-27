@@ -2,14 +2,99 @@
 set -euo pipefail
 
 IMAGE_NAME="opencode-automation-base"
+IMAGE_LABEL="org.opencode.factory.input-fingerprint.v1"
 OPENCODE_VERSION="${OPENCODE_VERSION:-latest}"
 
 die() { echo "autoopencode: $1" >&2; exit 1; }
 usage() {
     echo 'Usage: autoopencode [--profile openrouter|openai] {setup|doctor}
+       autoopencode rebuild
        autoopencode status NAME
        autoopencode [--profile openrouter|openai] {new NAME|from LOCAL_REPO NAME|clone HTTPS_URL [NAME]|resume NAME} [run "PROMPT"]' >&2
     exit 2
+}
+
+cleanup_image_files() { rm -f -- "${image_files[@]}"; }
+
+snapshot_image_inputs() {
+    trap cleanup_image_files EXIT
+    trap 'exit 1' HUP INT TERM
+    context=$(mktemp) || die 'Cannot allocate image context'
+    image_files+=("$context")
+    # Keep this allowlist aligned with the Dockerfile and build from these exact bytes.
+    fingerprint=$(python3 -I -c '
+import hashlib, os, stat, sys, tarfile
+
+root, context, version = sys.argv[1:]
+os.chdir(root)
+flags = os.O_RDONLY | os.O_NOFOLLOW
+
+def add_file(archive, name, path, directory=None):
+    with os.fdopen(os.open(path, flags | os.O_NONBLOCK, dir_fd=directory), "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Expected a regular file")
+        member = tarfile.TarInfo(name)
+        member.mode = stat.S_IMODE(info.st_mode)
+        member.size = info.st_size
+        archive.addfile(member, source)
+
+scripts = os.open("scripts", flags | os.O_DIRECTORY)
+try:
+    with tarfile.open(context, "w") as archive:
+        add_file(archive, "Dockerfile", "Dockerfile")
+        member = tarfile.TarInfo("scripts")
+        member.type = tarfile.DIRTYPE
+        member.mode = stat.S_IMODE(os.fstat(scripts).st_mode)
+        archive.addfile(member)
+        for path in sorted(os.listdir(scripts)):
+            add_file(archive, "scripts/" + path, path, scripts)
+finally:
+    os.close(scripts)
+
+version = os.fsencode(version)
+digest = hashlib.sha256(b"opencode-factory-context-v1\0" + len(version).to_bytes(8, "big") + version)
+with open(context, "rb") as source:
+    for chunk in iter(lambda: source.read(65536), b""):
+        digest.update(chunk)
+print(digest.hexdigest())
+' "$config" "$context" "$OPENCODE_VERSION" 2>/dev/null) ||
+        die 'Cannot snapshot image inputs; check Dockerfile and regular files in scripts/'
+}
+
+inspect_image() {
+    local selection=$1 inspected
+    inspected=$(podman image inspect "$selection" 2>/dev/null | python3 -I -c '
+import json, re, sys
+
+image, = json.load(sys.stdin)
+image_id = image["Id"].removeprefix("sha256:")
+if not re.fullmatch("[0-9a-f]{64}", image_id):
+    sys.exit(1)
+labels = image.get("Labels")
+if labels is not None and (not isinstance(labels, dict)
+        or not all(isinstance(value, str) for value in labels.values())):
+    sys.exit(1)
+label = (labels or {}).get(sys.argv[1])
+state = "unmarked" if label is None else "fresh" if label == sys.argv[2] else "stale"
+print(image_id, state)
+' "$IMAGE_LABEL" "$fingerprint" 2>/dev/null) || die 'Cannot verify image with Podman; check Podman and local images'
+    read -r image_id image_state <<< "$inspected"
+}
+
+build_image() {
+    local iid built_id
+    iid=$(mktemp) || die 'Cannot allocate image ID file'
+    image_files+=("$iid")
+    podman build --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" \
+        --label "$IMAGE_LABEL=$fingerprint" --iidfile "$iid" -t "$IMAGE_NAME" - < "$context" ||
+        die 'Podman image build failed'
+    built_id=$(<"$iid")
+    built_id=${built_id#sha256:}
+    [[ $built_id =~ ^[0-9a-f]{64}$ ]] || die 'Podman did not return a valid built image ID'
+    inspect_image "$built_id"
+    [[ $image_id == "$built_id" && $image_state == fresh ]] ||
+        die 'Cannot verify the built image ID and fingerprint'
 }
 
 profile=openrouter
@@ -23,7 +108,7 @@ action=${1-}
 shift
 name=
 case $action in
-    setup|doctor) (( $# == 0 )) || usage ;;
+    setup|doctor|rebuild) (( $# == 0 )) || usage ;;
     new|resume|status) name=${1-}; shift || usage ;;
     from)
         [[ $# -ge 2 && -n $1 && $1 != -* ]] || usage
@@ -47,7 +132,7 @@ case $action in
     *) usage ;;
 esac
 prompt=
-if [[ $action != setup && $action != doctor ]]; then
+if [[ $action != setup && $action != doctor && $action != rebuild ]]; then
     [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$ ]] || usage
     if (( $# )); then
         [[ $action != status ]] || usage
@@ -62,7 +147,7 @@ root=$HOME/.local/share/opencode-factory
 data=$root/data
 production=$HOME/Factory/projects
 project=$production/$name
-[[ $HOME == /* && $root$config != *:* ]] || die 'Invalid mount path'
+[[ $action == rebuild || ( $HOME == /* && $root$config != *:* ) ]] || die 'Invalid mount path'
 assets=$config/container
 helper=/opt/factory-git.py
 if [[ -n $name ]]; then
@@ -75,6 +160,16 @@ if [[ $action == status ]]; then
     export FACTORY_PROJECT=$name
     exec python3 -I "$assets/factory-git.py" status "$project"
 fi
+command -v podman >/dev/null || die 'Podman unavailable'
+(( EUID != 0 )) || die 'Run with rootless Podman as a normal user'
+umask 077
+image_files=()
+if [[ $action == rebuild ]]; then
+    snapshot_image_inputs
+    build_image
+    exit 0
+fi
+
 [[ -d $config/agents && ! -L $config/agents ]] || die 'Invalid agents directory'
 for dir in "$assets" "$assets"/{plugins,skills} "$assets/plugins/secret-guard" "$assets/skills/bash-context-guard"; do
     [[ -d $dir && -r $dir && -x $dir && ! -L $dir ]] || die 'Invalid factory assets directory'
@@ -116,9 +211,6 @@ elif [[ -n $name ]]; then
     [[ ! -e $project && ! -L $project ]] || die 'Project already exists'
 fi
 
-command -v podman >/dev/null || die 'Podman unavailable'
-(( EUID != 0 )) || die 'Run with rootless Podman as a normal user'
-umask 077
 if [[ $action != doctor ]]; then
     mkdir -p "$data" "$production"
 fi
@@ -127,9 +219,27 @@ for dir in "$root" "$data" "$production"; do
         die 'Private factory storage unavailable (requires mode 700); check permissions or run setup'
 done
 
+if [[ $action == doctor ]]; then
+    podman info >/dev/null 2>&1 || die 'Podman unavailable'
+fi
+snapshot_image_inputs
+if podman image exists "$IMAGE_NAME" >/dev/null 2>&1; then
+    inspect_image "$IMAGE_NAME"
+    case $image_state in
+        unmarked) die 'Unmarked factory image; run autoopencode rebuild' ;;
+        stale) die 'Stale factory image; run autoopencode rebuild' ;;
+    esac
+else
+    [[ $? == 1 ]] || die 'Cannot check for the factory image; check Podman'
+    [[ $action != doctor ]] || die 'Missing factory image; run autoopencode setup'
+    build_image
+fi
+cleanup_image_files || die 'Cannot clean up image build files'
+trap - EXIT HUP INT TERM
+
 home=/home/vscode
 dest=$home/.config/opencode
-args=(run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false
+args=(run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false --pull=never
     -v "$settings:$dest/opencode.jsonc:ro"
     -v "$config/AGENTS.md:$dest/AGENTS.md:ro"
     -v "$config/agents:$dest/agents:ro"
@@ -137,26 +247,23 @@ args=(run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false
     -v "$assets/skills:$dest/skills:ro"
     -v "$data:$home/.local/share/opencode:rw")
 if [[ $action == doctor ]]; then
-    podman info >/dev/null 2>&1 || die 'Podman unavailable'
-    podman image exists "$IMAGE_NAME" >/dev/null 2>&1 || die 'Missing image; run setup'
-    podman "${args[@]}" -w "$home" "$IMAGE_NAME" opencode --standalone auth list --format json 2>/dev/null |
-        python3 -I -c '
+    auth=$(podman "${args[@]}" -w "$home" "$image_id" \
+        opencode --standalone auth list --format json 2>/dev/null) ||
+        die 'Cannot run the verified factory image; check Podman'
+    python3 -I -c '
 import json, sys
 entries = json.load(sys.stdin)
 sys.exit(not any(item["id"] == sys.argv[1] and item["connections"] for item in entries))
-' "$profile" 2>/dev/null || die "Cannot confirm $profile sign-in; run setup"
+' "$profile" <<< "$auth" 2>/dev/null || die "Cannot confirm $profile sign-in; run setup"
     echo "Podman, image, factory storage, configuration and $profile connection available"
     exit 0
-fi
-if ! podman image exists "$IMAGE_NAME"; then
-    podman build --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" -t "$IMAGE_NAME" "$config"
 fi
 if [[ $action == setup ]]; then
     login=(auth login "$profile")
     if [[ $profile == openai ]]; then
         login+=(--method chatgpt-headless)
     fi
-    podman "${args[@]}" -it -w "$home" "$IMAGE_NAME" opencode --standalone "${login[@]}"
+    podman "${args[@]}" -it -w "$home" "$image_id" opencode --standalone "${login[@]}"
     exit 0
 fi
 
@@ -165,10 +272,10 @@ case $action in
     from|clone)
         # A failed import stays hidden and cannot be selected by resume.
         staging=$(mktemp -d "$production/.import.XXXXXXXX")
-        podman run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false \
+        podman run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false --pull=never \
             "${import_args[@]}" -e GIT_TERMINAL_PROMPT=0 -e GIT_CONFIG_NOSYSTEM=1 \
             -e GIT_CONFIG_GLOBAL=/dev/null -v "$staging:/workspace:rw" -w /workspace \
-            "$IMAGE_NAME" bash -ec '
+            "$image_id" bash -ec '
                 git -c core.hooksPath=/dev/null clone --no-local --no-hardlinks --single-branch --no-tags -- "$1" .
                 git rev-parse --verify "HEAD^{commit}" >/dev/null
                 git remote remove origin
@@ -184,7 +291,7 @@ else
     launch=(run --auto --model "$model" "$prompt")
 fi
 exec podman "${args[@]}" -v "$project:/workspace:rw" -v "$assets/factory-git.py:$helper:ro" \
-    -e "FACTORY_PROJECT=$name" -w /workspace "$IMAGE_NAME" bash -ec '
+    -e "FACTORY_PROJECT=$name" -w /workspace "$image_id" bash -ec '
         python3 -I /opt/factory-git.py checkpoint
         exec opencode --standalone "$@"
     ' launch "${launch[@]}"

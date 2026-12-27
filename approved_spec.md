@@ -1,11 +1,55 @@
-# Stage 10A: validate the exact factory delivery tree — GO WITH CHANGES
+# Stage 10A: detect stale factory images — GO
+
+## Goal and acceptance
+
+- D-0010 and D-0011 rely on validation scripts baked into the image. Today the
+  launcher checks only that the image tag exists; leaving that behavior in
+  place lets an updated, bind-mounted helper invoke outdated baked scripts.
+  In a disposable rootless Podman fixture, the old `doctor` still passed after
+  a baked script changed. The existing local image has no input fingerprint.
+- Use a deterministic fingerprint of the Dockerfile, baked `scripts/` inputs,
+  and requested `OPENCODE_VERSION` as a Podman image label. Use local image
+  inspection only. Bind-mounted files and unrelated checkout changes do not
+  affect freshness. This detects drift in local inputs; `latest` is a requested
+  version selector and does not check remote releases on launch.
+- `doctor` and project launches report stale or unmarked images before
+  starting a container, and before project creation or import. Run the image
+  that passed inspection by ID. Keep offline `status` independent of Podman.
+- Provide an explicit, noninteractive rebuild command that does not sign in,
+  mount credentials, or remove the former image first. Preserve `setup` as
+  the initial build and sign-in entry point and preserve existing first-build
+  behavior where no image exists. Never silently rebuild a stale image.
+- Keep the candidate QA and Landlock behavior from D-0010 and D-0011. Test
+  fresh, stale, unmarked, missing, and failed Podman cases offline, and verify
+  native label/inspect behavior in rootless Podman with a separate test image.
+
+## Feasibility gates
+
+1. **VERIFIED:** [Podman build](https://docs.podman.io/en/v5.7.0/markdown/podman-build.1.html)
+   accepts a label and applies the tag after a successful build.
+   [Podman image inspect](https://docs.podman.io/en/latest/markdown/podman-image-inspect.1.html)
+   exposes its labels and image ID. Rootless Podman 5.7.0 preserved a test
+   label across build and inspection. The installed factory image has the
+   current script bytes but no freshness label.
+2. **LIKELY:** The Dockerfile currently copies only `scripts/`. Keep the code
+   that defines the fingerprint and the build context aligned. Highest risks
+   are stamping a label for different inputs during a concurrent checkout
+   edit, using a retagged image after inspection, and treating an inspection
+   error as a missing image. Cover these using local Podman and existing host
+   tools; avoid a daemon or new dependency. Legacy images require a rebuild.
+3. **VERIFIED:** A direct Podman build can replace the tag without removing the
+   old image first, provided it uses the same inputs and label. If fingerprinting
+   or inspection fails, stop with an actionable message rather than running an
+   unverified image.
+
+## Previous Stage 10A slice: exact factory delivery tree
 
 `finish` validates the live project and then commits HEAD plus only the reviewed
 paths. A disposable reproduction made `oc-test` require an unselected file:
 the gate passed and the resulting commit omitted that file. Leaving validation
 in place cannot establish that the selected delivery passes on its own.
 
-## Scope and acceptance
+### Scope and acceptance
 
 - Construct the candidate from HEAD and the explicit paths, including deletions,
   before running QA. Materialize its contents in one temporary directory outside
@@ -28,7 +72,7 @@ in place cannot establish that the selected delivery passes on its own.
   rejection of candidate mutation. Exercise the baked gate scripts and helper
   together in Podman before reporting container behavior as verified.
 
-## Feasibility and risks
+### Feasibility and risks
 
 - **VERIFIED:** Git can materialize objects separately from the live index and
   worktree. [Checkout attributes](https://git-scm.com/docs/gitattributes) can

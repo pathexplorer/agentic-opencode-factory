@@ -76,7 +76,8 @@ export PATH="$HOME/agentic-opencode-factory/bin:$PATH"
 
 The first setup builds `opencode-automation-base` if missing. It runs OpenCode V2
 `auth login` in a container without a project or automatic approvals. For the
-default profile, enter your OpenRouter key at the interactive prompt.
+default profile, enter your OpenRouter key at the interactive prompt. If the
+local image is stale or unmarked, setup asks you to rebuild before signing in.
 
 ```sh
 autoopencode setup
@@ -93,10 +94,12 @@ autoopencode --profile openai setup
 autoopencode --profile openai doctor
 ```
 
-`doctor` checks Podman, the existing image, configuration files, private storage
-and the selected provider in `opencode --standalone auth list --format json`. It prints no
-account details, builds nothing and mounts no project. A stored connection
-does not guarantee a valid session, model access or remaining credit.
+`doctor` checks Podman, local image freshness, configuration files, private storage
+and the selected provider in `opencode --standalone auth list --format json`.
+It prints no account details, builds nothing and mounts no project. If the
+image is missing, run `autoopencode setup`. If it's stale or has no freshness
+label, run `autoopencode rebuild`. A stored connection does not guarantee a
+valid session, model access or remaining credit.
 
 ### 4. Select a project
 
@@ -118,6 +121,8 @@ with a character other than `-`. The launcher accepts no extra flags. Names
 start with an ASCII letter or digit and use up to 128 letters, digits, dots,
 underscores or hyphens. `clone` defaults to the URL basename without `.git`.
 `resume` reopens the existing directory; it does not select a conversation.
+Project commands build the image if it is missing. If the local image is stale
+or has no freshness label, they stop before creating or importing a project.
 
 **Import trusted repositories only.** Project instructions, plugins, configuration
 and code can change behavior and access the network and shared factory credentials.
@@ -203,8 +208,8 @@ The host Linux kernel must expose Landlock ABI 3 or later to the rootless
 container. Landlock restricts filesystem access during setup and both gates;
 `finish` stops if it cannot apply the rules. After both gates pass, it rechecks
 the live snapshot and Git state, then commits the validated tree locally.
-Unrelated edits remain in place. Rebuild an existing factory image to pick up
-the updated validation scripts.
+Unrelated edits remain in place. Run `autoopencode rebuild` to pick up updated
+validation scripts.
 
 Stop for manual review on Git/helper errors or mixed edits in a task file. Nothing
 is pushed. Use one writer per project; the branch and index updates are
@@ -422,11 +427,17 @@ HEAD drift, Git/helper errors or pending publication require manual review.
 
 ## Rebuilding the Image
 
-After changing `Dockerfile` or `scripts/`, or to replace an older V1 image:
+After changing `Dockerfile`, `scripts/`, or the requested OpenCode version, or
+to replace an older unmarked image:
 ```bash
-podman rmi opencode-automation-base
-autoopencode setup
+autoopencode rebuild
 ```
+
+Rebuilding does not require sign-in or mount credentials. The factory tag is
+updated after a successful build. If you pin `OPENCODE_VERSION`, use the same
+value for the rebuild and subsequent `doctor`, `setup`, and project commands.
+The default `latest` selects a release at build time. Freshness checks use local
+inputs only and do not look up newer releases when you launch a project.
 
 ---
 
