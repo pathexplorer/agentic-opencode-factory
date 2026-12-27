@@ -13,7 +13,7 @@ The following scripts are available at `/opt/oc-scripts` (in `$PATH`):
 | `oc-env-check` | Verify Python, uv, disk space, workspace writability |
 | `oc-bootstrap` | Create `.venv` and install project dev dependencies |
 | `oc-lint` | Run ruff, isort --check-only, mypy |
-| `oc-fix` | Auto-fix lint issues (ruff --fix, isort) |
+| `oc-fix [--] FILE ...` | Auto-fix lint issues in explicit project files (Ruff and isort) |
 | `oc-test` | Run pytest with coverage (default threshold: 70%, override via `OC_COV_THRESHOLD`) |
 | `oc-precommit` | Full gate: debug prints, secrets scan, shebangs, lint |
 | `oc-pip` | Safe pip install wrapper (always adds `--no-cache-dir`) |
@@ -36,7 +36,8 @@ read-only requests. Only `finish` may record delivery.
 
 1. Start every session: `oc-env-check`
 2. Before implementation: `oc-bootstrap`
-3. After code changes: `oc-fix && oc-lint`
+3. After code changes, run `oc-fix -- path/to/assigned.py` from the project root,
+   listing only assigned Python files. Skip `oc-fix` if none; run `oc-lint` as usual.
 4. Before completion in `/workspace`, QA uses `python3 -I /opt/factory-git.py finish -m "type: description" -- path/to/file ...` with reviewed literal task files. It checkpoints and runs `oc-precommit` then `oc-test` before a local commit. Never stage manually or push.
 
 # Safety
@@ -87,7 +88,8 @@ HEAD, report it and stop without dispatching or repeating `finish`.
 2. For boilerplate, Engineer pauses and returns requirements to TechLead.
    TechLead assigns Utility Engineer, reviews its files and `oc-fix` result,
    then reassigns Engineer to integrate them. Stay in `implementation`.
-   Engineer runs `oc-fix` then `oc-lint` and returns files and results.
+   Engineer runs `oc-fix` on assigned Python files if any, then runs `oc-lint`
+   and returns files and results.
 3. After successful review TechLead assigns QA. QA owns tests and `finish`
    with reviewed literal task files. Stop for manual review on staged changes,
    mixed edits in a task file or conflicts.

@@ -27,5 +27,7 @@ Use `config-manifest` for configuration changes and `technical-writer` when writ
 
 # Handoff
 
-Run `oc-fix` then `oc-lint` before completion. Return changed files and results,
+From the project root, run `oc-fix -- path/to/assigned.py`, listing only assigned
+Python files. Skip `oc-fix` if there are none. Run `oc-lint` as usual before
+completion. Return changed files and results,
 any blocker or request to **@TechLead**. Never delegate.

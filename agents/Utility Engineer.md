@@ -12,7 +12,8 @@ permissions:
 
 - **Focus**: Fast, low-cost code generation for repetitive tasks (Pydantic models, JSON schemas, dataclasses, simple helper functions).
 - **Rule**: Generate only the files assigned by **@TechLead**. Stay in `implementation`.
-- **Quality**: Run `oc-fix` on generated files before returning control.
+- **Quality**: From the project root, run `oc-fix -- path/to/assigned.py`, listing
+  only assigned Python files. Skip `oc-fix` if there are none.
 
 # Handoff
 

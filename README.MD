@@ -302,7 +302,7 @@ the read-only factory skills directory. Agents and plugins never run sync.
 │   ├── oc-env-check       # Verify Python, uv, disk space, workspace
 │   ├── oc-bootstrap       # Create .venv, install dev dependencies
 │   ├── oc-lint            # ruff + isort --check-only + mypy
-│   ├── oc-fix             # Auto-fix lint issues
+│   ├── oc-fix             # Auto-fix lint issues in explicit files
 │   ├── oc-test            # pytest with coverage
 │   ├── oc-precommit       # Full gate: debug prints, secrets, shebangs, lint
 │   └── oc-pip             # Safe pip install wrapper
@@ -323,7 +323,7 @@ All available as `oc-*` commands inside the container (in `$PATH` at `/opt/oc-sc
 | `oc-env-check` | Verify Python, uv, disk space, workspace writability |
 | `oc-bootstrap` | Create or reuse `.venv`, install dependencies and verify dev tools |
 | `oc-lint` | Run `ruff check`, `isort --check-only`, `mypy` |
-| `oc-fix` | Auto-fix: `ruff --fix`, `isort .` |
+| `oc-fix [--] FILE ...` | Auto-fix with Ruff and isort in explicit files, respecting configured exclusions |
 | `oc-test` | `pytest` with coverage (default 70%, override `OC_COV_THRESHOLD`) |
 | `oc-precommit` | Full gate: debug prints, secrets scan, shebangs, then `oc-lint` |
 | `oc-pip` | Safe `pip install` wrapper (always `--no-cache-dir`) |
@@ -339,6 +339,10 @@ local `.venv` without activation. Only when `.venv` is absent do they try
 commands on `PATH` and then Python modules. Missing tools and failed checks
 return a nonzero status. `oc-test` runs pytest once, targeting `tests/`,
 then `test/` in order of preference, otherwise using pytest discovery.
+
+`oc-fix` requires at least one existing regular file inside the project.
+It accepts relative and in-project absolute paths and rejects directories,
+symlink paths, and files with multiple hard links before running either formatter.
 
 Python module invocations use isolated mode (`python3 -I -m`) so project
 files cannot shadow the tools at startup. This ignores `PYTHONPATH` and
@@ -362,8 +366,9 @@ oc-env-check
 # 2. Before implementation
 oc-bootstrap
 
-# 3. After code changes
-oc-fix && oc-lint
+# 3. After code changes: list only assigned Python files
+oc-fix -- path/to/assigned.py && oc-lint
+# If there are no assigned Python files, run only oc-lint
 
 # 4. QA runs finish with reviewed files (see Local recovery and QA delivery)
 ```
@@ -399,7 +404,7 @@ TechLead assigns work, one child at a time, and reviews each explicit return.
 
 On either route, Engineer can pause and return boilerplate requirements.
 TechLead assigns Utility Engineer, reviews its files and `oc-fix` result,
-then reassigns Engineer to integrate and run `oc-fix` and `oc-lint`.
+then reassigns Engineer to integrate and follow the validation step above.
 After implementation review TechLead assigns QA to write tests and run `finish`.
 For precommit or test failures, TechLead updates the plan and affected spec
 or Fast-Track instructions with QA's diagnosis before assigning fixes and

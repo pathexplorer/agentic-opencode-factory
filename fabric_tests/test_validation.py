@@ -8,6 +8,10 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 TOOLS = ("ruff", "isort", "mypy", "pytest")
 STUB = """#!/usr/bin/env bash
 echo "$0 $*" >> calls
+if [[ ${LOG_ARGV:-} ]]; then
+    printf '%s\\0' "$0" "$@" >> argv
+    printf '\\0' >> argv
+fi
 if [[ ${MISSING:-} && $1 == -I ]]; then
     echo "No module named $3" >&2
     exit 1
@@ -40,7 +44,7 @@ class ValidationTests(unittest.TestCase):
         self.addCleanup(self.root.rename, trash / self.root.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("bash", "cp", "dirname", "grep", "mkdir", "touch", "unlink"):
+        for name in ("bash", "cp", "dirname", "grep", "mkdir", "realpath", "stat", "touch", "unlink"):
             (self.bin / name).symlink_to(Path("/usr/bin") / name)
         self.stub(self.bin / "python3")
         self.stub(self.bin / "uv")
@@ -188,9 +192,14 @@ class ValidationTests(unittest.TestCase):
         for tool in TOOLS:
             self.stub(self.bin / tool)
         self.local_env()
-        for script, count in (("lint", 3), ("fix", 2), ("test", 1)):
+        (self.root / "assigned.py").touch()
+        for script, count, args in (
+            ("lint", 3, ()),
+            ("fix", 2, ("assigned.py",)),
+            ("test", 1, ()),
+        ):
             with self.subTest(script=script):
-                self.invoke(script, 0)
+                self.invoke(script, 0, *args)
                 self.assertEqual(len(self.calls), count)
                 for call in self.calls:
                     self.assertIn(".venv/bin/python3 -I -m ", call)
@@ -198,11 +207,63 @@ class ValidationTests(unittest.TestCase):
         self.invoke("lint", 1)
         self.assertEqual(self.calls, [])
 
+    def test_fix_passes_only_literal_assigned_files(self):
+        names = ("two words.py", "-leading.py", "nested/absolute.py", "nested/relative.py")
+        (self.root / "nested").mkdir()
+        for name in (*names, "unassigned.py"):
+            (self.root / name).touch()
+        self.invoke("fix", 0, "--", names[0], names[1], str(self.root / names[2]), names[3], LOG_ARGV="1")
+
+        calls = (self.root / "argv").read_text().split("\0\0")
+        python = [str(self.bin / "python3"), "-I", "-m"]
+        files = ["--", *(f"./{name}" for name in names)]
+        self.assertEqual(
+            [call.split("\0") for call in calls],
+            [
+                [*python, "ruff", "check", "--fix", "--force-exclude", *files],
+                [*python, "isort", "--settings-path", ".", "--filter-files", *files],
+                [""],
+            ],
+        )
+
+    def test_fix_requires_file_arguments(self):
+        for args in ((), ("--",)):
+            with self.subTest(args=args):
+                output = self.invoke("fix", 2, *args)
+                self.assertIn("Usage: oc-fix [--] FILE ...", output)
+                self.assertEqual(self.calls, [])
+
+    def test_fix_rejects_invalid_paths_before_running_either_formatter(self):
+        (self.root / "assigned.py").touch()
+        (self.root / "nested").mkdir()
+        (self.root / "directory-link").symlink_to("nested", target_is_directory=True)
+        (self.root / "file-link.py").symlink_to("assigned.py")
+        (self.root / "linked.py").touch()
+        (self.root / "hardlink.py").hardlink_to(self.root / "linked.py")
+        outside = Path("/usr/bin/bash")
+        for path in (
+            "",
+            "missing.py",
+            "nested",
+            "file-link.py",
+            "directory-link/../assigned.py",
+            "hardlink.py",
+            "linked.py",
+            str(outside),
+            os.path.relpath(outside, self.root),
+        ):
+            with self.subTest(path=path):
+                output = self.invoke("fix", 2, "assigned.py", path)
+                self.assertIn("expected an existing project-local regular file", output)
+                self.assertEqual(self.calls, [])
+
     def test_fix_stops_on_failure(self):
-        for failure, count in (("ruff check --fix", 1), ("isort .", 2)):
+        (self.root / "assigned.py").touch()
+        for failure, count in (("ruff check --fix", 1), ("isort --settings-path", 2)):
             with self.subTest(failure=failure):
-                output = self.invoke("fix", 23, STUB_FAIL=failure)
+                output = self.invoke("fix", 23, "assigned.py", STUB_FAIL=failure)
                 self.assertEqual(len(self.calls), count)
+                self.assertIn("tool diagnostic", output)
                 self.assertNotIn("Auto-fix complete", output)
 
     def test_pytest_coverage_arguments_and_exit_status(self):

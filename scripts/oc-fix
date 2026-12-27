@@ -1,11 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ ${1-} == -- ]]; then
+    shift
+fi
+if (( $# == 0 )); then
+    echo "Usage: oc-fix [--] FILE ..." >&2
+    exit 2
+fi
+
+has_symlink() {
+    local path=$1
+    # Check the original prefixes too: a symlink can be hidden by a later "..".
+    while [[ $path == */* ]]; do
+        [[ ! -L $path ]] || return 0
+        path=${path%/*}
+    done
+    [[ -L $path ]]
+}
+
+IFS= read -r -d '' root < <(realpath -ez -- .)
+root=${root%/}/
+files=()
+for path in "$@"; do
+    if has_symlink "$path" ||
+        ! IFS= read -r -d '' resolved < <(realpath -ez -- "$path" 2>/dev/null) ||
+        [[ $resolved != "$root"* || ! -f $resolved ]] ||
+        [[ $(stat -c '%h' -- "$resolved") != 1 ]]; then
+        printf 'oc-fix: expected an existing project-local regular file without links: %q\n' "$path" >&2
+        exit 2
+    fi
+    files+=("./${resolved#"$root"}")
+done
+
 echo "=== OpenCode Auto-Fix ==="
 
 source "$(dirname "${BASH_SOURCE[0]}")/validation-tools.sh"
 
-run_tool ruff check --fix .
-run_tool isort .
+run_tool ruff check --fix --force-exclude -- "${files[@]}"
+run_tool isort --settings-path . --filter-files -- "${files[@]}"
 
 echo "=== Auto-fix complete ==="
