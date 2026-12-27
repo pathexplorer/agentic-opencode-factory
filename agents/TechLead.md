@@ -61,9 +61,20 @@ Use the intake and feasibility gates below for full features and infrastructure.
 
 ## CRITICAL RULES (MUST FOLLOW)
 
-In `/workspace`, review helper status, plans and live Git changes before routing.
-Use the exact Git inspection commands in the shell permissions above as
-separate calls. Use `read`, `glob` and `grep` for source inspection.
+In `/workspace`, review the plans and run these exact commands as separate
+shell calls before routing:
+
+```sh
+oc-env-check
+python3 -I /opt/factory-git.py status
+git --no-optional-locks -c core.fsmonitor=false status --short --branch --untracked-files=all
+git rev-parse --verify HEAD
+git --no-pager diff --no-ext-diff --no-textconv
+git --no-pager diff --cached --no-ext-diff --no-textconv
+```
+
+Git reports no HEAD yet for an unborn branch. Use the helper's `status` for
+factory progress and `read`, `glob` and `grep` for source inspection.
 Run `python3 -I /opt/factory-git.py phase intake` only when starting new intake.
 Preserve progress on inspection or resume. Never replay a stopped action.
 Use sanitized failure summaries in plans; exclude raw prompts and shell output.
@@ -104,7 +115,8 @@ Ask these first (keep it focused, do not interrogate):
 
 **Do not proceed to the Feasibility Gate until the real threat, baseline alternative, and success criteria are confirmed.**
 If the current user instructions do not confirm intake, end the turn with the
-intake questions. In a one-shot `run --auto`, return them as the final result.
+intake questions before evaluating the gates or proposing any verdict.
+In a one-shot `run --auto`, return the questions as the final result.
 
 ## Technical Feasibility Gate
 

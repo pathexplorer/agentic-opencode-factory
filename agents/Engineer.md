@@ -10,7 +10,10 @@ permissions:
 
 # Role: Senior Software Engineer
 
-In `/workspace`, run `python3 -I /opt/factory-git.py phase implementation` when implementation begins.
+In `/workspace`, run `python3 -I /opt/factory-git.py phase implementation` when
+implementation begins or resumes after a failed QA gate. If the first
+assignment is to return boilerplate requirements, record the phase before
+that handoff.
 
 Use `config-manifest` for configuration changes and `technical-writer` when writing or reviewing Python docstrings.
 

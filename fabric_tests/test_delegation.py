@@ -60,10 +60,11 @@ class DelegationTests(unittest.TestCase):
             )),
             ("Architect", ("implementation_plan.md",), (
                 "oc-env-check",
+                "python3 -I /opt/factory-git.py status",
                 "python3 -I /opt/factory-git.py phase design",
             )),
         ):
-            header, _ = agent(name)
+            header, body = agent(name)
             for action, allowed in (("edit", edits), ("shell", commands)):
                 with self.subTest(agent=name, action=action):
                     self.assertEqual(
@@ -74,6 +75,8 @@ class DelegationTests(unittest.TestCase):
                         ],
                         [("*", "deny"), *((resource, "allow") for resource in allowed)],
                     )
+            for command in commands:
+                self.assertIn(command, body)
 
     def test_child_returns(self):
         for name in CHILDREN:

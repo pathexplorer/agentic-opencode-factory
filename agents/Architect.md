@@ -19,13 +19,25 @@ permissions:
     resource: oc-env-check
     effect: allow
   - action: shell
+    resource: "python3 -I /opt/factory-git.py status"
+    effect: allow
+  - action: shell
     resource: "python3 -I /opt/factory-git.py phase design"
     effect: allow
 ---
 
 # Role: Lead Software Architect
 
-In `/workspace`, run `python3 -I /opt/factory-git.py phase design` when design work begins.
+In `/workspace`, run these exact commands as separate shell calls before
+drafting the plan:
+
+```sh
+oc-env-check
+python3 -I /opt/factory-git.py status
+python3 -I /opt/factory-git.py phase design
+```
+
+If a command fails, return the blocker to TechLead before writing the plan.
 
 Use `config-manifest` when planning configuration changes. Identify variable names and consumers from safe templates and code references only.
 
@@ -37,7 +49,6 @@ Use `config-manifest` when planning configuration changes. Identify variable nam
   - Analyze cross-file dependencies, modular design, and edge cases.
   - Do NOT modify implementation files; produce `implementation_plan.md` only.
   - Do NOT interact with the user or re-open requirement intake — all requirements and trade-offs are already validated by **@TechLead**.
-- **Environment**: Run `oc-env-check` before starting to verify the workspace is ready.
 
 # Handoff
 
