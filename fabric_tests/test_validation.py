@@ -92,6 +92,23 @@ class ValidationTests(unittest.TestCase):
                     self.assertIn(f"No module named {tool}", output)
                     self.assertNotIn(f"[OK] {tool}", output)
 
+    def test_precommit_reports_secret_locations_without_source(self):
+        credential = "synthetic-credential-for-regression"
+        (self.root / "example:settings.py").write_text(
+            f'# Example\nprint("api_key = \'{credential}\'")\n'
+        )
+        (self.root / "test_settings.py").write_text(f'api_key = "{credential}"\n')
+        (self.root / "placeholder.py").write_text(f'api_key = "{credential}"  # TODO\n')
+
+        output = self.invoke("precommit", 1)
+
+        self.assertIn("Possible hardcoded secrets found:", output)
+        self.assertIn("./example:settings.py:2", output)
+        self.assertNotIn(credential, output)
+        self.assertNotIn("test_settings.py", output)
+        self.assertNotIn("placeholder.py", output)
+        self.assertEqual(self.calls, [])
+
     def test_module_failure_is_reported_once_and_lint_continues(self):
         output = self.invoke("lint", 1, STUB_FAIL="-m ruff check")
         self.assertEqual(len(self.calls), 3)

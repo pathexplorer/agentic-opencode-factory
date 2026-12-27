@@ -4,6 +4,31 @@ set -euo pipefail
 FAIL=0
 echo "=== OpenCode Pre-Commit Checks ==="
 
+echo "--- Checking for hardcoded secrets ---"
+if ! SECRET_LOCATIONS=$(
+    {
+        grep -rInZE '(password|secret|api_key|token)\s*=\s*["'"'"'][^"'"'"']{4,}["'"'"']' --include='*.py' . 2>/dev/null ||
+            [[ $? -eq 1 ]]
+    } | while IFS= read -r -d '' path && IFS=: read -r line source; do
+        case "$path" in
+            */test_*|*/tests/*|*_test.py|*.env.example*|*/.venv/*|*/__pycache__/*|*/node_modules/*) continue ;;
+        esac
+        case "$source" in
+            *TODO*|*FIXME*) continue ;;
+        esac
+        printf '%q:%s\n' "$path" "$line"
+    done
+); then
+    echo "[FAIL] Could not complete the hardcoded secret scan." >&2
+    exit 1
+fi
+if [[ -n "$SECRET_LOCATIONS" ]]; then
+    printf '[FAIL] Possible hardcoded secrets found:\n%s\n' "$SECRET_LOCATIONS" >&2
+    # Later checks can print source lines, so stop before running them.
+    exit 1
+fi
+echo "[OK] No hardcoded secrets detected"
+
 echo "--- Checking for debug print() calls ---"
 DEBUG_PRINTS=$(grep -rn '^\s*print(' --include='*.py' . 2>/dev/null | grep -v '/test_' | grep -v '/tests/' | grep -v '_test.py' | grep -v '.venv/' | grep -v '__pycache__/' | grep -v 'node_modules/' || true)
 if [ -n "$DEBUG_PRINTS" ]; then
@@ -12,16 +37,6 @@ if [ -n "$DEBUG_PRINTS" ]; then
     FAIL=1
 else
     echo "[OK] No debug prints found"
-fi
-
-echo "--- Checking for hardcoded secrets ---"
-SECRETS=$(grep -rn -E '(password|secret|api_key|token)\s*=\s*["'"'"'][^"'"'"']{4,}["'"'"']' --include='*.py' . 2>/dev/null | grep -v '/test_' | grep -v '/tests/' | grep -v '_test.py' | grep -v '.env.example' | grep -v 'TODO' | grep -v 'FIXME' | grep -v '.venv/' | grep -v '__pycache__/' | grep -v 'node_modules/' || true)
-if [ -n "$SECRETS" ]; then
-    echo "[FAIL] Possible hardcoded secrets found:"
-    echo "$SECRETS"
-    FAIL=1
-else
-    echo "[OK] No hardcoded secrets detected"
 fi
 
 echo "--- Checking shebangs ---"
