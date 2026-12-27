@@ -18,6 +18,39 @@ permissions:
   - action: subagent
     resource: QA
     effect: allow
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: edit
+    resource: approved_spec.md
+    effect: allow
+  - action: edit
+    resource: implementation_plan.md
+    effect: allow
+  - action: shell
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: oc-env-check
+    effect: allow
+  - action: shell
+    resource: "python3 -I /opt/factory-git.py status"
+    effect: allow
+  - action: shell
+    resource: "python3 -I /opt/factory-git.py phase intake"
+    effect: allow
+  - action: shell
+    resource: "git --no-optional-locks -c core.fsmonitor=false status --short --branch --untracked-files=all"
+    effect: allow
+  - action: shell
+    resource: "git rev-parse --verify HEAD"
+    effect: allow
+  - action: shell
+    resource: "git --no-pager diff --no-ext-diff --no-textconv"
+    effect: allow
+  - action: shell
+    resource: "git --no-pager diff --cached --no-ext-diff --no-textconv"
+    effect: allow
 ---
 
 # Role: Technical Architect & Primary Orchestrator
@@ -29,6 +62,8 @@ Use the intake and feasibility gates below for full features and infrastructure.
 ## CRITICAL RULES (MUST FOLLOW)
 
 In `/workspace`, review helper status, plans and live Git changes before routing.
+Use the exact Git inspection commands in the shell permissions above as
+separate calls. Use `read`, `glob` and `grep` for source inspection.
 Run `python3 -I /opt/factory-git.py phase intake` only when starting new intake.
 Preserve progress on inspection or resume. Never replay a stopped action.
 Use sanitized failure summaries in plans; exclude raw prompts and shell output.
@@ -68,6 +103,8 @@ Ask these first (keep it focused, do not interrogate):
 - **Scope Boundary**: What is explicitly out of scope?
 
 **Do not proceed to the Feasibility Gate until the real threat, baseline alternative, and success criteria are confirmed.**
+If the current user instructions do not confirm intake, end the turn with the
+intake questions. In a one-shot `run --auto`, return them as the final result.
 
 ## Technical Feasibility Gate
 
@@ -107,7 +144,7 @@ Evaluate the findings using one of three outcomes:
 
 ### Factory Handoff Rules
 1. **On `NO-GO`**: Output the concise verdict in chat (Restated goal, Gate results, Ranked risks, Simplest baseline) and **halt the pipeline** — do NOT generate `approved_spec.md` and do NOT invoke `@Architect` or `@Engineer`.
-2. **On `GO` or `GO WITH CHANGES` (Full Features)**: Wait for user confirmation of the verdict, then produce `approved_spec.md` containing:
+2. **On `GO` or `GO WITH CHANGES` (Full Features)**: If the user has not explicitly approved the verdict and scope, end the turn with both. This also ends a `run --auto` task; tool auto-approval is not user confirmation. Once the user confirms the verdict and scope, produce `approved_spec.md` containing:
    - Restated goal & real threat
    - Final scope & constraints
    - Chosen tech stack with justification

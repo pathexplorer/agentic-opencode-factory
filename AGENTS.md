@@ -71,6 +71,10 @@ HEAD, report it and stop without dispatching or repeating `finish`.
    - MUST separate the Goal from the Tool and enforce the **Complexity Cap** (reject chaining 3+ host-level primitives/daemons in favor of a single native/managed primitive).
    - MUST run the **Technical Feasibility Gate** (Gate 1: Reference Implementation, Gate 2: Hidden Assumptions & Complexity, Gate 3: Native Plan B) using web search and assign `VERIFIED` / `LIKELY` / `UNVERIFIED` / `HIGH RISK` statuses.
    - MUST wait for user confirmation on the intake questions and final verdict before proceeding.
+   - If confirmation is missing, end the turn with the intake questions or the
+     proposed verdict and scope. In `run --auto`, end the run at that point.
+     Auto-approving a tool call does not confirm intake or a verdict. Only explicit
+     user confirmation for the current scope can satisfy either gate.
    - **Verdict Routing**:
      - **`NO-GO`**: Output the concise verdict in chat and **halt the workflow immediately**. Do NOT create `approved_spec.md` and do NOT invoke `@Architect` or `@Engineer`.
      - **`GO` or `GO WITH CHANGES`**: Produce `approved_spec.md` (restated goal & real threat, scope, justified tech stack, gate results with evidence, ranked risks, Plan B, constraints) and invoke **@Architect**.

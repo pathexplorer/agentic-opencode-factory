@@ -5,6 +5,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHILDREN = ("Architect", "Engineer", "Utility Engineer", "QA")
+PERMISSION_RULE = re.compile(
+    r'  - action: (\w+)\n    resource: ("[^"]+"|[\w.-]+)\n    effect: (allow|deny)\n'
+)
 
 
 def plain(text):
@@ -29,14 +32,48 @@ class DelegationTests(unittest.TestCase):
                 self.assertIn(f"\nmode: {mode}\n", header)
                 # Parse only the flat rule list; reject unconsumed directives.
                 rules = header.split("\npermissions:\n")[1]
-                pattern = r'  - action: subagent\n    resource: ("[^"]+"|\w+)\n    effect: (allow|deny)\n'
-                self.assertEqual(re.sub(pattern, "", rules), "")
-                actual = [(r.strip('"'), e) for r, e in re.findall(pattern, rules)]
+                self.assertEqual(PERMISSION_RULE.sub("", rules), "")
+                parsed = PERMISSION_RULE.findall(rules)
+                actions = {"subagent", "edit", "shell"} if name in ("TechLead", "Architect") else {"subagent"}
+                self.assertEqual({action for action, _, _ in parsed}, actions)
+                actual = [
+                    (resource.strip('"'), effect)
+                    for action, resource, effect in parsed
+                    if action == "subagent"
+                ]
                 allowed = CHILDREN if name == "TechLead" else ()
                 self.assertEqual(actual, [("*", "deny"), *((r, "allow") for r in allowed)])
                 for target in (*CHILDREN, "TechLead", "Unknown", "UtilityEngineer"):
                     effect = next(e for r, e in reversed(actual) if fnmatchcase(target, r))
                     self.assertEqual(effect, "allow" if target in allowed else "deny")
+
+    def test_planning_permissions(self):
+        for name, edits, commands in (
+            ("TechLead", ("approved_spec.md", "implementation_plan.md"), (
+                "oc-env-check",
+                "python3 -I /opt/factory-git.py status",
+                "python3 -I /opt/factory-git.py phase intake",
+                "git --no-optional-locks -c core.fsmonitor=false status --short --branch --untracked-files=all",
+                "git rev-parse --verify HEAD",
+                "git --no-pager diff --no-ext-diff --no-textconv",
+                "git --no-pager diff --cached --no-ext-diff --no-textconv",
+            )),
+            ("Architect", ("implementation_plan.md",), (
+                "oc-env-check",
+                "python3 -I /opt/factory-git.py phase design",
+            )),
+        ):
+            header, _ = agent(name)
+            for action, allowed in (("edit", edits), ("shell", commands)):
+                with self.subTest(agent=name, action=action):
+                    self.assertEqual(
+                        [
+                            (resource.strip('"'), effect)
+                            for rule_action, resource, effect in PERMISSION_RULE.findall(header)
+                            if rule_action == action
+                        ],
+                        [("*", "deny"), *((resource, "allow") for resource in allowed)],
+                    )
 
     def test_child_returns(self):
         for name in CHILDREN:
@@ -56,6 +93,16 @@ class DelegationTests(unittest.TestCase):
         self.assertRegex(
             self.workflow, r"user confirmation.*?GO WITH CHANGES:.*?approved_spec\.md.*?@Architect"
             r".*?implementation_plan\.md.*?@TechLead.*?assigns Engineer.*?assigns QA",
+        )
+
+    def test_unattended_confirmation(self):
+        _, techlead = agent("TechLead")
+        self.assertIn("In run --auto, end the run at that point.", self.workflow)
+        self.assertIn("Only explicit user confirmation for the current scope", self.workflow)
+        self.assertRegex(techlead, r"do not confirm intake.*?run --auto.*?final result")
+        self.assertRegex(
+            techlead, r"has not explicitly approved the verdict and scope.*?ends a run --auto task"
+            r".*?Once the user confirms the verdict and scope, produce approved_spec\.md",
         )
 
     def test_boilerplate_round_trip(self):

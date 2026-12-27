@@ -6,6 +6,21 @@ permissions:
   - action: subagent
     resource: "*"
     effect: deny
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: edit
+    resource: implementation_plan.md
+    effect: allow
+  - action: shell
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: oc-env-check
+    effect: allow
+  - action: shell
+    resource: "python3 -I /opt/factory-git.py phase design"
+    effect: allow
 ---
 
 # Role: Lead Software Architect

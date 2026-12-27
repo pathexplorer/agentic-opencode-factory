@@ -121,6 +121,10 @@ with a character other than `-`. The launcher accepts no extra flags. Names
 start with an ASCII letter or digit and use up to 128 letters, digits, dots,
 underscores or hyphens. `clone` defaults to the URL basename without `.git`.
 `resume` reopens the existing directory; it does not select a conversation.
+For full-feature work, TechLead is instructed to end a `run --auto` task at any
+unconfirmed intake or `GO` / `GO WITH CHANGES` verdict. To continue in a new run,
+include the task context and your explicit confirmation of the intake or of
+the proposed verdict and scope in the prompt.
 Project commands build the image if it is missing. If the local image is stale
 or has no freshness label, they stop before creating or importing a project.
 
@@ -395,6 +399,10 @@ Subagents inherit the parent session model. Both profiles use these roles:
 
 Permissions restrict launch targets. Sequencing relies on `AGENTS.md`: only
 TechLead assigns work, one child at a time, and reviews each explicit return.
+TechLead may edit `approved_spec.md` and `implementation_plan.md`; Architect
+may edit `implementation_plan.md`. Both roles use native OpenCode shell
+allowlists for their environment and phase checks, with Git inspection
+commands available to TechLead.
 
 - **Full feature:** TechLead confirms intake, checks feasibility and stops on
   `NO-GO`. After user approval, TechLead writes `approved_spec.md`, assigns
