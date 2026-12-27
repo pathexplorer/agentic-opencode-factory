@@ -112,7 +112,7 @@ class LauncherTests(unittest.TestCase):
         actual = runs[0][len(prefix):]
         if project:
             model = ("openai/gpt-6.3-astra" if openai
-                     else "openrouter/deepseek/deepseek-v4.1-flash")
+                     else "openrouter/deepseek/deepseek-v4.1-flash-1214")
             self.assertIn("--model", actual)
             index = actual.index("--model")
             self.assertEqual(actual[index:index + 2], ["--model", model])
@@ -126,7 +126,7 @@ class LauncherTests(unittest.TestCase):
             ["auth", "login", "openai", "--method", "chatgpt-headless"], openai=True,
         )
         for path, model in (
-            ("profiles/openrouter.jsonc", "openrouter/deepseek/deepseek-v4.1-flash"),
+            ("profiles/openrouter.jsonc", "openrouter/deepseek/deepseek-v4.1-flash-1214"),
             ("profiles/openai.jsonc", "openai/gpt-6.3-astra"),
         ):
             settings = json.loads((CONFIG / path).read_text())

@@ -356,7 +356,7 @@ oc-fix && oc-lint
 
 ## Agents
 
-The default `openrouter` profile uses `openrouter/deepseek/deepseek-v4.1-flash`.
+The default `openrouter` profile uses `openrouter/deepseek/deepseek-v4.1-flash-1214`.
 Pass `--profile openai` before any command for `openai/gpt-6.3-astra`.
 Subagents inherit the parent session model. Both profiles use these roles:
 
