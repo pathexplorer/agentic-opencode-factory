@@ -4,7 +4,7 @@
 > Append-only history. One file per finalized session in `devlog/`.
 > Current truth lives in `README.md`, `TRD.md` and the code — not here.
 
-Finalized: 4 · drafts: 0 · decisions: 9
+Finalized: 5 · drafts: 0 · decisions: 11
 
 | ID | Date | Status | Title | Branch | Commits | Decisions |
 |---|---|---|---|---|---|---|
@@ -12,3 +12,4 @@ Finalized: 4 · drafts: 0 · decisions: 9
 | [S-20261226-4eee21](devlog/S-20261226-4eee21.md) | 2026-12-26 | done | Restrict factory delegation to TechLead and verify QA handoffs | main | `34f159b` | [D-0007](decisions/D-0007-techlead-delegation.md) |
 | [S-20261226-tbdu3l](devlog/S-20261226-tbdu3l.md) | 2026-12-26 | done | Fail factory validation on installation errors, missing tools and failed checks | main | `bbaf63a` | [D-0008](decisions/D-0008-require-project-validation-tools.md) |
 | [S-20261227-vc3cbs](devlog/S-20261227-vc3cbs.md) | 2026-12-27 | done | Pin DeepSeek Flash 1214 and verify Fast-Track delivery end to end | main | `d351068` | [D-0009](decisions/D-0009-openrouter-flash-1214.md) |
+| [S-20261227-qkf5v0](devlog/S-20261227-qkf5v0.md) | 2026-12-27 | done | Redact factory diagnostics and validate the exact delivery tree | main | `49612c6`, `4699fbf` | [D-0010](decisions/D-0010-validate-the-delivery-tree.md), [D-0011](decisions/D-0011-isolate-delivery-qa-with-landlock.md) |
