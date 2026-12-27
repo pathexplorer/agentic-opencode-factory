@@ -2,6 +2,12 @@
 set -euo pipefail
 
 COV_THRESHOLD="${OC_COV_THRESHOLD:-70}"
+COV_HTML=.coverage_html
+CACHE_ARGS=()
+if [[ -n ${OC_VALIDATION_SCRATCH:-} ]]; then
+    COV_HTML="$OC_VALIDATION_SCRATCH/coverage-html"
+    CACHE_ARGS=(-o "cache_dir=$OC_VALIDATION_SCRATCH/pytest-cache")
+fi
 
 echo "=== OpenCode Test Suite (coverage >= ${COV_THRESHOLD}%) ==="
 
@@ -9,8 +15,9 @@ PYTEST_ARGS=(
     --tb=short
     --cov=.
     --cov-report=term
-    --cov-report=html:.coverage_html
+    "--cov-report=html:$COV_HTML"
     --cov-fail-under="$COV_THRESHOLD"
+    "${CACHE_ARGS[@]}"
 )
 
 if [ -d tests ]; then

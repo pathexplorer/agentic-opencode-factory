@@ -19,7 +19,10 @@ main = runpy.run_path(sys.argv[0])["main"]
 module = main.__globals__
 module["ROOT"] = Path.cwd()
 module["META"] = Path.cwd() / ".git"
-module["GATE_DIR"] = Path.cwd().parent
+module["GATE_DIR"] = Path.cwd().parent / "scripts"
+module["TEMP_PARENT"] = Path.cwd().parent
+if os.getenv("FAIL_LANDLOCK"):
+    module["PR_SET_NO_NEW_PRIVS"] = 0  # Invalid prctl option; the child must stop.
 git = module["git"]
 def observed(*args, **kwargs):
     with open("../operations", "a") as log:
@@ -36,14 +39,38 @@ def observed(*args, **kwargs):
 module["git"] = observed
 run = subprocess.run
 def interrupt_gate(command, **kwargs):
+    gate = Path(command[0]).name
+    if "cwd" in kwargs and gate in ("oc-bootstrap", *module["GATES"]):
+        project = Path.cwd()
+        env = kwargs["env"]
+        assert not kwargs["cwd"].is_relative_to(project)
+        assert not Path(env["OC_VALIDATION_SCRATCH"]).is_relative_to(project)
+        assert set(env).isdisjoint(("PYTHONPATH", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"))
+        kwargs["env"] = {
+            **env, **{key: os.environ[key]
+                      for key in ("FAIL", "MUTATE", "NEEDS", "PROBE", "BOUNDARY",
+                                  "EXTERNAL_REQUIREMENT")
+                      if key in os.environ},
+        }
+        if gate != "oc-bootstrap":
+            with (project.parent / "gates").open("a") as log:
+                print(gate, file=log)
+        if os.getenv("BOUNDARY"):
+            path = project / "other"
+            with path.open() as live:
+                os.set_inheritable(live.fileno(), True)
+                kwargs["env"]["LIVE_FD"] = str(live.fileno())
+                return run(command, **kwargs)
     result = run(command, **kwargs)
-    if Path(command[0]).name == os.getenv("STOP_AFTER_GATE"):
+    if gate == "oc-test" and os.getenv("LIVE_MUTATE"):
+        Path("task").write_text("live change during validation")
+    if gate == os.getenv("STOP_AFTER_GATE"):
         sys.exit("interrupted before recording gate result")
     return result
 subprocess.run = interrupt_gate
 try:
     main()
-except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
     sys.exit(str(error))
 """
 
@@ -52,12 +79,42 @@ import os, sys
 from pathlib import Path
 gate = Path(sys.argv[0]).name
 print("private gate output", file=sys.stderr)
-with open("../gates", "a") as log:
-    print(gate, file=log)
+if os.getenv("BOUNDARY"):
+    for location in os.environ["BOUNDARY"].split(os.pathsep):
+        for operation in (Path(location).read_text, lambda: Path(location).write_text("changed")):
+            try:
+                operation()
+            except PermissionError:
+                pass
+            else:
+                sys.exit("access outside candidate and scratch was allowed")
+    try:
+        os.fstat(int(os.environ["LIVE_FD"]))
+    except OSError:
+        pass
+    else:
+        sys.exit("inherited live file descriptor is open")
+    assert Path("task").read_text() == "update"
+    scratch = Path(os.environ["OC_VALIDATION_SCRATCH"])
+    (scratch / "probe").write_text(gate)
+    assert (scratch / "probe").read_text() == gate
+if gate == "oc-bootstrap" and os.getenv("EXTERNAL_REQUIREMENT"):
+    from urllib.parse import unquote, urlparse
+    url = Path("requirements.txt").read_text().partition(" @ ")[2].strip()
+    Path(unquote(urlparse(url).path)).read_bytes()
 if gate == os.getenv("FAIL"):
     sys.exit(1)
-if gate == "oc-test" and os.getenv("MUTATE"):
+if gate == os.getenv("MUTATE"):
     Path("task").write_text("changed by validation")
+if gate == "oc-test" and os.getenv("NEEDS"):
+    assert Path(os.environ["NEEDS"]).is_file()
+if gate == "oc-test" and os.getenv("PROBE"):
+    assert Path("task").read_bytes() == b"raw\\r\\n"
+    assert Path("task").stat().st_mode & 0o777 == 0o755
+    assert Path("other").read_text() == "original"
+    assert Path(".opencode/settings").read_text() == "tracked configuration"
+    assert not Path("obsolete").exists()
+    assert not Path(".git").exists() and not Path(".factory").exists()
 """
 
 
@@ -69,6 +126,8 @@ class FactoryGitTests(unittest.TestCase):
         self.addCleanup(self.home.rename, trash / self.home.name)
         self.repo = self.home / "project"
         self.repo.mkdir()
+        self.scripts = self.home / "scripts"
+        self.scripts.mkdir()
         self.index = self.repo / ".git/index"
         self.gates = self.home / "gates"
         self.metadata = self.repo / ".factory"
@@ -79,8 +138,8 @@ class FactoryGitTests(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "",
             "FACTORY_PROJECT": "sample",
         }
-        for name in ("oc-precommit", "oc-test"):
-            gate = self.home / name
+        for name in ("oc-bootstrap", "oc-precommit", "oc-test"):
+            gate = self.scripts / name
             gate.write_text(GATE)
             gate.chmod(0o700)
 
@@ -330,9 +389,104 @@ class FactoryGitTests(unittest.TestCase):
             self.assertEqual(self.git("show", REF + ":task"), b"candidate")
             self.assertEqual(self.git("rev-parse", "HEAD"), head)
             self.assertEqual(self.index.read_bytes(), before)
-        self.invoke("task", MUTATE="1", error="project changed")
+        for gate in ("oc-bootstrap", "oc-precommit", "oc-test"):
+            self.invoke("task", MUTATE=gate, error="candidate changed")
+            self.progress("qa", "oc-precommit" if gate == "oc-bootstrap" else gate, "failed")
+            self.assertEqual(self.git("rev-parse", "HEAD"), head)
+            self.assertEqual(self.index.read_bytes(), before)
+        self.invoke("task", LIVE_MUTATE="1", error="project changed")
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.index.read_bytes(), before)
+
+    def test_isolated_candidate_needs_selected_file(self):
+        head = self.baseline()
+        index = self.index.read_bytes()
+        (self.repo / "task").write_text("update")
+        (self.repo / "live-only").write_text("dependency")
+        self.invoke("task", FAIL="oc-bootstrap", error="oc-bootstrap")
+        self.progress("qa", "oc-precommit", "failed")
+        self.assertFalse(self.gates.exists())
+        self.invoke("task", NEEDS="live-only", TMPDIR=str(self.repo), PYTHONPATH=str(self.repo),
+                    UV_PROJECT_ENVIRONMENT=str(self.repo / ".venv"), error="oc-test")
+        self.progress("qa", "oc-test", "failed")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.index.read_bytes(), index)
+        self.invoke("task", "live-only", NEEDS="live-only")
+        self.assertEqual(self.git("show", "HEAD:live-only"), b"dependency")
+
+    def test_native_boundary_applies_to_bootstrap_and_both_gates(self):
+        self.baseline()
+        sibling = self.home / "sibling"
+        sibling.write_text("external")
+        live = self.repo / "other"
+        (self.repo / "task").write_text("update")
+        self.invoke("task", BOUNDARY=os.pathsep.join(map(str, (live, sibling))))
+        self.assertEqual(live.read_text(), "original")
+        self.assertEqual(sibling.read_text(), "external")
+        self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit", "oc-test"])
+
+    def test_bootstrap_cannot_read_declared_external_requirement(self):
+        head = self.baseline()
+        index = self.index.read_bytes()
+        archive = self.home / "example.whl"
+        archive.write_text("external archive")
+        (self.repo / "requirements.txt").write_text(f"example @ {archive.as_uri()}\n")
+        self.invoke("requirements.txt", EXTERNAL_REQUIREMENT="1", error="PermissionError")
+        self.progress("qa", "oc-precommit", "failed")
+        self.assertFalse(self.gates.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.index.read_bytes(), index)
+
+    def test_landlock_setup_failure_does_not_execute_bootstrap(self):
+        head = self.baseline()
+        index = self.index.read_bytes()
+        (self.repo / "task").write_text("update")
+        result = self.command("finish", "-m", "test: deliver", "--", "task",
+                              FAIL_LANDLOCK="1", error="Landlock set no-new-privileges")
+        self.assertNotIn("private gate output", result.stderr)
+        self.progress("qa", "oc-precommit", "failed")
+        self.assertFalse(self.gates.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.index.read_bytes(), index)
+
+    def test_candidate_uses_raw_modes_and_preserves_unselected_head(self):
+        self.baseline(".gitattributes", "obsolete")
+        (self.repo / ".gitattributes").write_text("task text eol=lf\n")
+        protected = self.repo / ".opencode/settings"
+        protected.parent.mkdir()
+        protected.write_text("tracked configuration")
+        self.git("add", "--", ".gitattributes", ".opencode/settings")
+        self.git("commit", "-qm", "configure")
+        protected.write_text("live configuration")
+        (self.repo / "other").write_text("live edit")
+        (self.repo / "obsolete").unlink()
+        task = self.repo / "task"
+        task.write_bytes(b"raw\r\n")
+        task.chmod(0o755)
+        self.invoke("task", "obsolete", PROBE="1")
+        self.assertEqual(self.git("show", "HEAD:task"), b"raw\r\n")
+        self.assertTrue(self.git("ls-tree", "HEAD", "task").startswith(b"100755 "))
+
+    def test_candidate_rejects_link_escaping_only_after_overlay(self):
+        self.baseline()
+        (self.repo / "nested").mkdir()
+        (self.repo / "nested/target").write_text("inside")
+        link = self.repo / "nested/link"
+        link.symlink_to("../../external")
+        self.git("add", "--", "nested")
+        self.git("commit", "-qm", "add linked path")
+        head = self.git("rev-parse", "HEAD")
+        index = self.index.read_bytes()
+        link.unlink()
+        link.symlink_to("target")
+        (self.repo / "task").write_text("update")
+        self.invoke("task", error="escaping candidate symlink")
+        self.progress("qa", "oc-precommit", "failed")
+        self.assertFalse(self.gates.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.index.read_bytes(), index)
+        self.invoke("task", "nested/link")
+        self.assertEqual(self.git("show", "HEAD:nested/link"), b"target")
 
     def test_ref_races_preserve_competing_update(self):
         head = self.baseline()

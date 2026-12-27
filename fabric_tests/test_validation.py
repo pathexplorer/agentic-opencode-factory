@@ -16,6 +16,19 @@ if [[ ${STUB_FAIL:-} && "$0 $*" == *"$STUB_FAIL"* ]]; then
     echo "tool diagnostic" >&2
     exit 23
 fi
+if [[ ${OC_VALIDATION_SCRATCH:-} && ${0##*/} == uv ]]; then
+    case "$1" in
+        sync)
+            venv=$UV_PROJECT_ENVIRONMENT
+            [[ " $* " == *" --locked "* ]] || echo "generated lock" > uv.lock
+            ;;
+        venv) venv=${@: -1} ;;
+        *) exit 0 ;;
+    esac
+    mkdir -p "$venv/bin"
+    touch "$venv/pyvenv.cfg"
+    cp "$0" "$venv/bin/python3"
+fi
 """
 
 
@@ -27,7 +40,7 @@ class ValidationTests(unittest.TestCase):
         self.addCleanup(self.root.rename, trash / self.root.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("bash", "dirname", "grep"):
+        for name in ("bash", "cp", "dirname", "grep", "mkdir", "touch", "unlink"):
             (self.bin / name).symlink_to(Path("/usr/bin") / name)
         self.stub(self.bin / "python3")
         self.stub(self.bin / "uv")
@@ -83,6 +96,60 @@ class ValidationTests(unittest.TestCase):
         output = self.invoke("bootstrap", 23, STUB_FAIL="import pytest_cov.plugin")
         self.assertNotIn("Bootstrap complete", output)
         self.assertIn("--python .venv/bin/python3", self.calls[0])
+
+    def test_validation_bootstrap_uses_candidate_inputs(self):
+        project = self.root / "pyproject.toml"
+        lock = self.root / "uv.lock"
+        project.write_text("candidate manifest")
+        for locked in (True, False):
+            with self.subTest(locked=locked):
+                if locked:
+                    lock.write_text("candidate lock")
+                scratch = self.root / f"uv-{locked}"
+                self.invoke("bootstrap", 0, "--validation", OC_VALIDATION_SCRATCH=str(scratch))
+                self.assertIn("uv sync", self.calls[0])
+                self.assertEqual("--locked" in self.calls[0], locked)
+                self.assertEqual(project.read_text(), "candidate manifest")
+                if locked:
+                    self.assertEqual(lock.read_text(), "candidate lock")
+                    lock.unlink()
+                else:
+                    self.assertFalse(lock.exists())
+                self.assertIn(f"{scratch}/venv/bin/python3", self.calls[-1])
+        project.unlink()
+        for manifest in ("requirements.txt", "requirements-dev.txt", None):
+            with self.subTest(manifest=manifest):
+                if manifest:
+                    (self.root / manifest).touch()
+                scratch = self.root / f"install-{manifest}"
+                self.invoke("bootstrap", 0, "--validation", OC_VALIDATION_SCRATCH=str(scratch))
+                self.assertIn(f'uv venv --python /usr/local/bin/python3 {scratch}/venv', self.calls[0])
+                self.assertIn("pytest pytest-cov ruff isort mypy", self.calls[1])
+                if manifest:
+                    self.assertIn(f"-r {manifest}", self.calls[1])
+                    (self.root / manifest).unlink()
+                else:
+                    self.assertNotIn("-r ", self.calls[1])
+
+    def test_validation_does_not_replace_missing_project_dev_tools(self):
+        (self.root / "pyproject.toml").touch()
+        output = self.invoke("bootstrap", 1, "--validation",
+                             OC_VALIDATION_SCRATCH=str(self.root / "scratch"), MISSING="1")
+        self.assertIn("Factory validation requires working pytest", output)
+        self.assertFalse(any("uv add " in call or "uv pip " in call for call in self.calls))
+
+    def test_validation_gates_require_scratch_python(self):
+        self.local_env()
+        scratch = self.root / "scratch"
+        output = self.invoke("test", 1, OC_VALIDATION_SCRATCH=str(scratch))
+        self.assertIn("Missing factory validation interpreter", output)
+        self.assertEqual(self.calls, [])
+        scratch.mkdir()
+        (self.root / ".venv").rename(scratch / "venv")
+        self.invoke("test", 0, OC_VALIDATION_SCRATCH=str(scratch))
+        self.assertIn(f"{scratch}/venv/bin/python3 -I -B -m pytest", self.calls[0])
+        self.assertIn(f"--cov-report=html:{scratch}/coverage-html", self.calls[0])
+        self.assertIn(f"-o cache_dir={scratch}/pytest-cache", self.calls[0])
 
     def test_missing_modules_fail_lint_and_precommit(self):
         for script in ("lint", "precommit"):

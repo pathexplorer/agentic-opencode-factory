@@ -2,6 +2,8 @@
 """Local checkpoints and validated delivery for the mounted factory project."""
 
 import argparse
+import ctypes
+import hashlib
 import json
 import os
 import re
@@ -15,10 +17,32 @@ from pathlib import Path
 ROOT = Path("/workspace")
 META = ROOT / ".git"
 GATE_DIR = Path("/opt/oc-scripts")
+TEMP_PARENT = Path("/tmp")
+GIT_MODES = {b"100644": 0o644, b"100755": 0o755}
 MAX_FILE_BYTES = 32 * 1024 * 1024
 PHASES = ("intake", "design", "implementation", "qa")
 GATES = ("oc-precommit", "oc-test")
 MAX_STATE = 4096
+LANDLOCK_CREATE_RULESET = 444
+LANDLOCK_ADD_RULE = 445
+LANDLOCK_RESTRICT_SELF = 446
+LANDLOCK_CREATE_RULESET_VERSION = 1
+LANDLOCK_RULE_PATH_BENEATH = 1
+PR_SET_NO_NEW_PRIVS = 38
+FS_EXECUTE = 1 << 0
+FS_WRITE_FILE = 1 << 1
+FS_READ_FILE = 1 << 2
+FS_READ_DIR = 1 << 3
+# ABI 3 handles all filesystem rights up to TRUNCATE, including REFER.
+FS_ABI3 = (1 << 15) - 1
+RUNTIME_DIRS = (
+    "/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/pki",
+)
+RUNTIME_FILES = (
+    "/etc/ld.so.cache", "/etc/resolv.conf", "/etc/hosts", "/etc/host.conf",
+    "/etc/nsswitch.conf", "/etc/gai.conf", "/etc/localtime", "/etc/passwd", "/etc/group",
+    "/dev/zero", "/dev/random", "/dev/urandom",
+)
 PROTECTED = re.compile(
     r"^(?:\.git|\.factory|\.ssh|\.aws|\.docker|\.gnupg|\.netrc|\.pgpass|\.npmrc|\.pypirc|"
     r"\.git-credentials|\.envrc|\.?venv|env|virtualenv|node_modules|__pycache__|"
@@ -337,38 +361,215 @@ def clean_index(index, head):
     return (META / "index").read_bytes() if (META / "index").exists() else None
 
 
-def finish(index, initial, requested, before, message, progress):
-    branch, head = initial
-    require(branch.startswith("refs/heads/"), "delivery requires a local branch")
-    original = clean_index(index, head)
-    venv = ROOT / ".venv"
-    env = os.environ.copy()
-    env["PATH"] = f"{GATE_DIR}:{venv}/bin:/usr/local/bin:/usr/bin:/bin"
-    env.pop("VIRTUAL_ENV", None)
-    if (venv / "bin").is_dir():
-        env["VIRTUAL_ENV"] = str(venv)
+def materialize(candidate, tree_id):
+    expected = {}
+    for row in git("ls-tree", "-rzt", tree_id).split(b"\0"):
+        if not row:
+            continue
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        parts = os.fsdecode(name).split("/")
+        require(all(p.lower() not in ("", ".", "..", ".git", ".factory") for p in parts),
+                "unsafe candidate path")
+        path = candidate.joinpath(*parts)
+        require(path not in expected, "duplicate candidate path")
+        expected[path] = mode, oid
+        if (mode, kind) == (b"040000", b"tree"):
+            path.mkdir()
+        elif kind == b"blob" and mode in (*GIT_MODES, b"120000"):
+            content = git("cat-file", "blob", oid.decode())
+            if mode == b"120000":
+                path.symlink_to(os.fsdecode(content))
+            else:
+                path.write_bytes(content)
+                path.chmod(GIT_MODES[mode])
+        else:
+            raise ValueError(f"unsupported candidate entry: {os.fsdecode(name)!r}")
+    for path, (mode, _) in expected.items():
+        if mode == b"120000":
+            target = Path(os.readlink(path))
+            require(not target.is_absolute(), "absolute candidate symlink")
+            position = path.parent
+            for part in target.parts:
+                # Check each step so a target cannot leave and then re-enter.
+                position = (position / part).resolve()
+                require(position.is_relative_to(candidate), "escaping candidate symlink")
+            try:
+                path.resolve(strict=True)
+            except (FileNotFoundError, NotADirectoryError):
+                pass  # An in-tree dangling link is still part of the Git tree.
+            except (OSError, RuntimeError) as error:
+                raise ValueError("unresolvable candidate symlink") from error
+    return expected
+
+
+def verify_candidate(candidate, expected):
+    require(stat.S_ISDIR(candidate.lstat().st_mode), "candidate directory changed")
+    seen = set()
+    for base, dirs, files in os.walk(candidate, onerror=walk_error):
+        for name in dirs + files:
+            path = Path(base) / name
+            reason = f"candidate changed during validation: {str(path.relative_to(candidate))!r}"
+            require(path in expected, reason)
+            seen.add(path)
+            mode, oid = expected[path]
+            attrs = path.lstat()
+            if mode == b"040000":
+                require(stat.S_ISDIR(attrs.st_mode), reason)
+                continue
+            digest = hashlib.sha1() if len(oid) == 40 else hashlib.sha256()
+            if mode == b"120000":
+                require(stat.S_ISLNK(attrs.st_mode), reason)
+                content = os.fsencode(os.readlink(path))
+                digest.update(b"blob %d\0" % len(content))
+                digest.update(content)
+            else:
+                require(stat.S_ISREG(attrs.st_mode) and stat.S_IMODE(attrs.st_mode) == GIT_MODES[mode],
+                        reason)
+                digest.update(b"blob %d\0" % attrs.st_size)
+                with path.open("rb") as source:
+                    for block in iter(lambda: source.read(1024 * 1024), b""):
+                        digest.update(block)
+            require(digest.hexdigest().encode() == oid, reason)
+    require(seen == expected.keys(), "candidate entries removed during validation")
+
+
+def validation_environment(scratch):
+    home = scratch / "home"
+    home.mkdir()
+    tmp = scratch / "tmp"
+    tmp.mkdir()
+    return {
+        **{name: os.environ[name] for name in ("OC_COV_THRESHOLD", "UV_OFFLINE") if name in os.environ},
+        "PATH": f"{GATE_DIR}:/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(home),
+        "TMPDIR": str(tmp),
+        "XDG_CACHE_HOME": str(scratch / "cache"),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "UV_CACHE_DIR": str(scratch / "uv-cache"),
+        "MYPY_CACHE_DIR": str(scratch / "mypy-cache"),
+        "PYTHONPYCACHEPREFIX": str(scratch / "pycache"),
+        "RUFF_CACHE_DIR": str(scratch / "ruff-cache"),
+        "COVERAGE_FILE": str(scratch / ".coverage"),
+        "OC_VALIDATION_SCRATCH": str(scratch),
+    }
+
+
+class LandlockPath(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+def landlock_check(result, action):
+    if result < 0:
+        raise OSError(f"Landlock {action}: {os.strerror(ctypes.get_errno())}")
+    return result
+
+
+def allow_path(libc, ruleset, path, rights, *, optional=False, directory=False):
+    flags = os.O_PATH | os.O_CLOEXEC
+    if directory:
+        flags |= os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        if optional:
+            return
+        raise
+    try:
+        rule = LandlockPath(rights, fd)
+        landlock_check(libc.syscall(LANDLOCK_ADD_RULE, ruleset, LANDLOCK_RULE_PATH_BENEATH,
+                                   ctypes.byref(rule), 0), f"allow {path}")
+    finally:
+        os.close(fd)
+
+
+def run_validation(command, candidate, scratch, env):
+    require(sys.platform == "linux" and os.uname().machine in ("aarch64", "x86_64"),
+            "Landlock requires x86-64 or AArch64 Linux")
+    gate_dir = GATE_DIR.resolve(strict=True)
+    require(not (gate_dir.is_relative_to(ROOT) or ROOT.is_relative_to(gate_dir)),
+            "Landlock requires trusted gate code outside the workspace")
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    libc.prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    abi = landlock_check(libc.syscall(LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0),
+                                     LANDLOCK_CREATE_RULESET_VERSION), "query ABI")
+    require(abi >= 3, f"Landlock ABI 3 or later required (found {abi})")
+    handled = ctypes.c_uint64(FS_ABI3)
+    ruleset = landlock_check(libc.syscall(LANDLOCK_CREATE_RULESET, ctypes.byref(handled),
+                                        ctypes.c_size_t(ctypes.sizeof(handled)), 0), "create ruleset")
+    try:
+        read_exec = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
+        for path in RUNTIME_DIRS:
+            allow_path(libc, ruleset, path, read_exec, optional=True)
+        for path in RUNTIME_FILES:
+            allow_path(libc, ruleset, path, FS_READ_FILE, optional=True)
+        allow_path(libc, ruleset, "/dev/null", FS_READ_FILE | FS_WRITE_FILE)
+        allow_path(libc, ruleset, gate_dir, read_exec, directory=True)
+        for path in (candidate, scratch):
+            allow_path(libc, ruleset, path, FS_ABI3, directory=True)
+
+        def restrict_child():
+            try:
+                landlock_check(libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "set no-new-privileges")
+                landlock_check(libc.syscall(LANDLOCK_RESTRICT_SELF, ruleset, 0), "restrict child")
+            except OSError as error:
+                try:
+                    os.write(2, f"factory-git: {error}\n".encode())
+                finally:
+                    os._exit(125)
+
+        # This helper is single-threaded. Apply the rules after fork, before exec.
+        # Only stdio survives exec; the ruleset fd and all other descriptors close.
+        subprocess.run(command, cwd=candidate, env=env, check=True, stdin=subprocess.DEVNULL,
+                       close_fds=True, preexec_fn=restrict_child)
+    finally:
+        os.close(ruleset)
+
+
+def validate_candidate(work, tree_id, progress):
+    candidate, scratch = work / "candidate", work / "scratch"
     for gate in GATES:
         save_progress(progress, gate=gate, outcome="running")
         try:
-            subprocess.run([GATE_DIR / gate], env=env, check=True, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.CalledProcessError):
+            if gate == GATES[0]:
+                candidate.mkdir()
+                scratch.mkdir()
+                env = validation_environment(scratch)
+                expected = materialize(candidate, tree_id)
+                run_validation([GATE_DIR / "oc-bootstrap", "--validation"], candidate, scratch, env)
+                verify_candidate(candidate, expected)
+            run_validation([GATE_DIR / gate], candidate, scratch, env)
+            verify_candidate(candidate, expected)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             save_progress(progress, outcome="failed")
             raise
         save_progress(progress, outcome="passed")
+
+
+def finish(index, work, initial, requested, entries, before, message, progress):
+    branch, head = initial
+    require(branch.startswith("refs/heads/"), "delivery requires a local branch")
+    original = clean_index(index, head)
+    delivery_index = work / "delivery-index"
+    seed(delivery_index, head)
+    result = tree(delivery_index, entries, requested - entries.keys())
+    require(result != (revision(f"{head}^{{tree}}") if head else ""), "no delivery changes")
+    validate_candidate(work, result, progress)
     inspect_project()
     require(state() == initial, "HEAD changed during validation")
-    after, entries = snapshot(index, head, requested)
+    after, _ = snapshot(index, head, requested)
     require(after == before, "project changed during validation")
     require(clean_index(index, head) == original, "index changed during validation")
-    result = tree(index, entries, requested - entries.keys())
-    require(result != (revision("HEAD^{tree}") if head else ""), "no delivery changes")
     oid = commit(result, head, message)
     # Cooperate with Git writers. Publish the prepared index only after branch CAS.
     lock = META / "index.lock"
     target = lock.open("xb")
     try:
         with target:
-            target.write(index.read_bytes())
+            target.write(delivery_index.read_bytes())
         save_progress(progress, gate="publication", outcome="pending", delivery=oid)
         require(state() == initial and clean_index(index, head) == original,
                 "HEAD or index changed before delivery")
@@ -425,9 +626,12 @@ def main():
         require(progress, "checkpoint required before recording a phase")
         save_progress(progress, phase=args.phase, gate="none", outcome="in_progress", delivery=None)
         return
-    with tempfile.TemporaryDirectory() as tmp:
-        index = Path(tmp) / "index"
-        before, _ = snapshot(index, initial[1], requested)
+    temp_parent = TEMP_PARENT.resolve()
+    require(not temp_parent.is_relative_to(ROOT), "unsafe factory temporary directory")
+    with tempfile.TemporaryDirectory(prefix="factory-", dir=temp_parent) as tmp:
+        work = Path(tmp)
+        index = work / "index"
+        before, entries = snapshot(index, initial[1], requested)
         oid = commit(before, previous, "Factory checkpoint")
         require(state() == initial, "HEAD changed during checkpoint")
         advance(ref, oid, previous)
@@ -438,7 +642,7 @@ def main():
         progress["checkpoint"] = oid
         if requested:
             save_progress(progress, phase="qa", gate="none", outcome="in_progress", delivery=None)
-            finish(index, initial, requested, before, args.message, progress)
+            finish(index, work, initial, requested, entries, before, args.message, progress)
         else:
             save_progress(progress)
 
@@ -446,5 +650,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(f"factory-git: {error}; manual review required")

@@ -4,6 +4,55 @@ set -euo pipefail
 echo "=== Bootstrapping development environment ==="
 
 tools=(pytest pytest-cov ruff isort mypy)
+
+check_dev_tools() {
+    local python3=$1
+    local tool
+    echo "[INFO] Checking local dev tools and pytest-cov..."
+    "$python3" -I -B -c 'import pytest_cov.plugin' || return
+    for tool in pytest ruff isort mypy; do
+        "$python3" -I -B -m "$tool" --version || return
+    done
+}
+
+if [[ ${1:-} == --validation ]]; then
+    : "${OC_VALIDATION_SCRATCH:?missing factory validation scratch path}"
+    venv="$OC_VALIDATION_SCRATCH/venv"
+    if [[ -e "$venv" || -L "$venv" ]]; then
+        echo "[FAIL] Factory validation requires a fresh environment." >&2
+        exit 1
+    fi
+    python3=/usr/local/bin/python3
+    if [[ -f pyproject.toml ]]; then
+        export UV_PROJECT_ENVIRONMENT="$venv"
+        sync=(uv sync --project "$PWD" --python "$python3" --all-extras --dev)
+        if [[ -e uv.lock || -L uv.lock ]]; then
+            "${sync[@]}" --locked
+        else
+            "${sync[@]}"
+            if [[ -f uv.lock && ! -L uv.lock ]]; then
+                unlink uv.lock
+            fi
+        fi
+    else
+        uv venv --python "$python3" "$venv"
+        install=(uv pip install --python "$venv/bin/python3" --no-config)
+        if [[ -f requirements.txt ]]; then
+            install+=(-r requirements.txt)
+        elif [[ -f requirements-dev.txt ]]; then
+            install+=(-r requirements-dev.txt)
+        fi
+        "${install[@]}" "${tools[@]}"
+    fi
+    if [[ ! -f "$venv/pyvenv.cfg" || ! -x "$venv/bin/python3" ]] ||
+        ! check_dev_tools "$venv/bin/python3"; then
+        echo "[FAIL] Factory validation requires working pytest, pytest-cov, ruff, isort and mypy in the candidate environment." >&2
+        exit 1
+    fi
+    echo "=== Bootstrap complete ==="
+    exit 0
+fi
+
 if [[ -e .venv || -L .venv ]]; then
     if [[ ! -f .venv/pyvenv.cfg || ! -x .venv/bin/python3 ]]; then
         echo "[FAIL] Existing .venv is incomplete; inspect it before bootstrapping." >&2
@@ -28,10 +77,6 @@ else
     "${install[@]}" "${tools[@]}"
 fi
 
-echo "[INFO] Checking local dev tools and pytest-cov..."
-.venv/bin/python3 -I -c 'import pytest_cov.plugin'
-for tool in pytest ruff isort mypy; do
-    .venv/bin/python3 -I -m "$tool" --version
-done
+check_dev_tools .venv/bin/python3
 
 echo "=== Bootstrap complete ==="

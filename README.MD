@@ -192,9 +192,20 @@ deletions, then runs this command from `/workspace` with literal relative paths:
 python3 -I /opt/factory-git.py finish -m "fix: handle empty input" -- src/app.py tests/test_app.py
 ```
 
-`finish` checkpoints before running `oc-precommit` and `oc-test` in order.
-It requires a clean index and a local branch, rechecks the snapshot and Git
-state, then commits the listed files locally. Unrelated edits remain in place.
+`finish` requires a clean index and a local branch. It checkpoints the project,
+then builds a temporary candidate from HEAD and the listed paths. It provisions
+a fresh Python environment from the candidate's dependency inputs and runs
+`oc-precommit` and `oc-test` there, in that order. The live `.venv` and unlisted
+worktree edits are unavailable to QA. Dependencies must be available to the
+fresh environment; `finish` stops if setup fails.
+
+The host Linux kernel must expose Landlock ABI 3 or later to the rootless
+container. Landlock restricts filesystem access during setup and both gates;
+`finish` stops if it cannot apply the rules. After both gates pass, it rechecks
+the live snapshot and Git state, then commits the validated tree locally.
+Unrelated edits remain in place. Rebuild an existing factory image to pick up
+the updated validation scripts.
+
 Stop for manual review on Git/helper errors or mixed edits in a task file. Nothing
 is pushed. Use one writer per project; the branch and index updates are
 separate operations, so inspect both after an interruption.
