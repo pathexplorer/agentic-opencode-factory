@@ -4,7 +4,7 @@
 > Append-only history. One file per finalized session in `devlog/`.
 > Current truth lives in `README.md`, `TRD.md` and the code — not here.
 
-Finalized: 5 · drafts: 0 · decisions: 11
+Finalized: 6 · drafts: 0 · decisions: 13
 
 | ID | Date | Status | Title | Branch | Commits | Decisions |
 |---|---|---|---|---|---|---|
@@ -13,3 +13,4 @@ Finalized: 5 · drafts: 0 · decisions: 11
 | [S-20261226-tbdu3l](devlog/S-20261226-tbdu3l.md) | 2026-12-26 | done | Fail factory validation on installation errors, missing tools and failed checks | main | `bbaf63a` | [D-0008](decisions/D-0008-require-project-validation-tools.md) |
 | [S-20261227-vc3cbs](devlog/S-20261227-vc3cbs.md) | 2026-12-27 | done | Pin DeepSeek Flash 1214 and verify Fast-Track delivery end to end | main | `d351068` | [D-0009](decisions/D-0009-openrouter-flash-1214.md) |
 | [S-20261227-qkf5v0](devlog/S-20261227-qkf5v0.md) | 2026-12-27 | done | Redact factory diagnostics and validate the exact delivery tree | main | `49612c6`, `4699fbf` | [D-0010](decisions/D-0010-validate-the-delivery-tree.md), [D-0011](decisions/D-0011-isolate-delivery-qa-with-landlock.md) |
+| [S-20261227-sgmylh](devlog/S-20261227-sgmylh.md) | 2026-12-27 | done | Detect stale factory images and scope auto-fix to assigned files | main | `3fe52ae`, `d1b9031` | [D-0012](decisions/D-0012-verify-factory-image-inputs.md), [D-0013](decisions/D-0013-require-explicit-auto-fix-paths.md) |
