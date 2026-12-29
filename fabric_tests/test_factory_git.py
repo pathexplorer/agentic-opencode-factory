@@ -398,6 +398,28 @@ class FactoryGitTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.index.read_bytes(), before)
 
+    def test_precommit_scanner_error_blocks_publication(self):
+        head = self.baseline()
+        index = self.index.read_bytes()
+        (self.repo / "task").write_text("candidate")
+        precommit = HELPER.parents[1] / "scripts" / "oc-precommit"
+        (self.scripts / "oc-precommit").write_bytes(precommit.read_bytes())
+        grep = self.scripts / "grep"
+        grep.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ $4 == "^#!/" ]]; then exit 2; fi\n'
+            'exec /usr/bin/grep "$@"\n'
+        )
+        grep.chmod(0o700)
+
+        result = self.command("finish", "-m", "test: deliver", "--", "task", error="oc-precommit")
+
+        self.assertIn("Could not complete the shebang scan.", result.stderr)
+        self.progress("qa", "oc-precommit", "failed")
+        self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit"])
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.index.read_bytes(), index)
+
     def test_isolated_candidate_needs_selected_file(self):
         head = self.baseline()
         index = self.index.read_bytes()

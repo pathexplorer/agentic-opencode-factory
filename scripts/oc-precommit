@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-FAIL=0
 echo "=== OpenCode Pre-Commit Checks ==="
 
 echo "--- Checking for hardcoded secrets ---"
@@ -29,27 +28,58 @@ if [[ -n "$SECRET_LOCATIONS" ]]; then
 fi
 echo "[OK] No hardcoded secrets detected"
 
+scan_locations() {
+    local check=$1 pattern=$2 path line source
+    {
+        grep -rInZ --include='*.py' -- "$pattern" . 2>/dev/null ||
+            [[ $? -eq 1 ]]
+    } | while IFS= read -r -d '' path && IFS=: read -r line source; do
+        case "$path" in
+            */.venv/*|*/__pycache__/*|*/node_modules/*) continue ;;
+        esac
+        case "$check" in
+            debug)
+                case "$path" in
+                    */test_*|*/tests/*|*_test.py) continue ;;
+                esac
+                ;;
+            shebang)
+                case "$source" in
+                    *'#!/usr/bin/env python3'*|*'#!/usr/bin/env bash'*) continue ;;
+                esac
+                ;;
+        esac
+        printf '%q:%s\n' "$path" "$line"
+    done
+}
+
+FAIL=0
 echo "--- Checking for debug print() calls ---"
-DEBUG_PRINTS=$(grep -rn '^\s*print(' --include='*.py' . 2>/dev/null | grep -v '/test_' | grep -v '/tests/' | grep -v '_test.py' | grep -v '.venv/' | grep -v '__pycache__/' | grep -v 'node_modules/' || true)
-if [ -n "$DEBUG_PRINTS" ]; then
-    echo "[FAIL] Found print() calls in non-test files:"
-    echo "$DEBUG_PRINTS"
+if ! DEBUG_PRINTS=$(scan_locations debug '^\s*print('); then
+    echo "[FAIL] Could not complete the debug print scan." >&2
+    FAIL=1
+elif [[ -n "$DEBUG_PRINTS" ]]; then
+    printf '[FAIL] Found print() calls in non-test files:\n%s\n' "$DEBUG_PRINTS" >&2
     FAIL=1
 else
     echo "[OK] No debug prints found"
 fi
 
 echo "--- Checking shebangs ---"
-BAD_SHEBANGS=$(grep -rn '^#!/' --include='*.py' . 2>/dev/null | grep -v '#!/usr/bin/env python3' | grep -v '#!/usr/bin/env bash' | grep -v '.venv/' | grep -v '__pycache__/' | grep -v 'node_modules/' || true)
-if [ -n "$BAD_SHEBANGS" ]; then
-    echo "[FAIL] Non-standard shebangs found:"
-    echo "$BAD_SHEBANGS"
+if ! BAD_SHEBANGS=$(scan_locations shebang '^#!/'); then
+    echo "[FAIL] Could not complete the shebang scan." >&2
+    FAIL=1
+elif [[ -n "$BAD_SHEBANGS" ]]; then
+    printf '[FAIL] Non-standard shebangs found:\n%s\n' "$BAD_SHEBANGS" >&2
     FAIL=1
 else
     echo "[OK] Shebangs OK"
 fi
 
-echo "--- Running lint ---"
-oc-lint || FAIL=1
+if [[ $FAIL -ne 0 ]]; then
+    # Lint diagnostics can print the same source lines.
+    exit "$FAIL"
+fi
 
-exit $FAIL
+echo "--- Running lint ---"
+oc-lint || exit 1

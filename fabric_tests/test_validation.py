@@ -180,6 +180,53 @@ class ValidationTests(unittest.TestCase):
         self.assertNotIn("placeholder.py", output)
         self.assertEqual(self.calls, [])
 
+    def test_precommit_accepts_clean_scans_and_runs_lint(self):
+        (self.root / "example.py").write_text("#!/usr/bin/env python3\n")
+        (self.root / "test_example.py").write_text('print("test-only")\n')
+
+        output = self.invoke("precommit", 0)
+
+        self.assertIn("[OK] No debug prints found", output)
+        self.assertIn("[OK] Shebangs OK", output)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_precommit_reports_debug_and_shebang_locations_without_source(self):
+        (self.root / "example:settings.py").write_text(
+            '#!/unexpected-interpreter\nprint("private-output_test.py")\n'
+        )
+
+        output = self.invoke("precommit", 1)
+
+        self.assertIn("Found print() calls in non-test files:\n./example:settings.py:2", output)
+        self.assertIn("Non-standard shebangs found:\n./example:settings.py:1", output)
+        self.assertNotIn("private-output", output)
+        self.assertNotIn("unexpected-interpreter", output)
+        self.assertEqual(self.calls, [])
+
+    def test_precommit_fails_when_either_scan_cannot_complete(self):
+        grep = self.bin / "grep"
+        grep.unlink()
+        grep.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ $4 == "$BROKEN_PATTERN" ]]; then\n'
+            "    echo 'private grep diagnostic' >&2\n"
+            "    exit 2\n"
+            "fi\n"
+            'exec /usr/bin/grep "$@"\n'
+        )
+        grep.chmod(0o700)
+
+        for pattern, check, clean_message in (
+            (r"^\s*print(", "debug print", "No debug prints found"),
+            ("^#!/", "shebang", "Shebangs OK"),
+        ):
+            with self.subTest(check=check):
+                output = self.invoke("precommit", 1, BROKEN_PATTERN=pattern)
+                self.assertIn(f"Could not complete the {check} scan.", output)
+                self.assertNotIn(clean_message, output)
+                self.assertNotIn("private grep diagnostic", output)
+                self.assertEqual(self.calls, [])
+
     def test_module_failure_is_reported_once_and_lint_continues(self):
         output = self.invoke("lint", 1, STUB_FAIL="-m ruff check")
         self.assertEqual(len(self.calls), 3)
