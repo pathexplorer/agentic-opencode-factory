@@ -157,6 +157,7 @@ class LauncherTests(unittest.TestCase):
         expected = [
             "run", "--rm", "--userns=keep-id:uid=1000,gid=1000",
             "--http-proxy=false", "--pull=never",
+            "-e", "OPENCODE_CONFIG_PROJECT_DISABLE=1",
             "-v", f"{CONFIG}/{settings}:{dest}/opencode.jsonc:ro",
             "-v", f"{CONFIG}/AGENTS.md:{dest}/AGENTS.md:ro",
             "-v", f"{CONFIG}/agents:{dest}/agents:ro",
@@ -214,8 +215,6 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(settings["default_agent"], "TechLead")
             self.assertEqual(settings["tool_output"], {"max_bytes": 51200, "max_lines": 2000})
             self.assertEqual(settings["update"], "disable")
-            self.assertIn({"action": "shell", "resource": "git push *", "effect": "deny"},
-                          settings["permissions"])
             self.assertNotIn("agent", settings)
         dev = json.loads((CONFIG / "opencode.jsonc").read_text())
         self.assertNotIn("policies", dev)
@@ -449,14 +448,15 @@ class LauncherTests(unittest.TestCase):
         calls = self.invoke("new", "one")
         self.assertEqual([call[0] for call in calls], ["image", "build", "image", "run"])
         self.assertEqual(calls[2], ["image", "inspect", IMAGE_ID])
-        self.check_run(calls, ["mini"], "one")
+        self.check_run(calls, ["mini", "--agent", "TechLead"], "one")
         marker = self.projects / "one/marker"
         marker.write_text("persistent")
         prompt = """test "quotes" 'single' $HOME $(pwd) * ;\nnext line"""
         self.env["RETAG"] = "inspect"
         calls = self.invoke("--profile", "openai", "resume", "one", "run", prompt)
         self.assertEqual(calls[:2], [["image", "exists", IMAGE], ["image", "inspect", IMAGE]])
-        self.check_run(calls, ["run", "--auto", prompt], "one", openai=True, tty=False)
+        self.check_run(calls, ["run", "--auto", "--agent", "TechLead", prompt],
+                       "one", openai=True, tty=False)
         self.assertEqual(marker.read_text(), "persistent")
 
     def test_offline_status_is_read_only(self):
@@ -488,10 +488,49 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.invoke("status", "one", launcher=launcher), [])
         for fact in ("Phase: qa", "Gate: oc-test", "Outcome: running", record["checkpoint"]):
             self.assertIn(fact, self.output)
+        self.assertNotIn("Approved tree:", self.output)
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in project.rglob("*")})
+        delivery = "b" * 40
+        for phase, outcome, head in (("qa", "pending", None), ("delivered", "delivered", delivery)):
+            with self.subTest(version=1, outcome=outcome):
+                published = dict(record, phase=phase, gate="publication",
+                                 outcome=outcome, head=head, delivery=delivery)
+                state.write_text(json.dumps(published))
+                self.assertEqual(self.invoke("status", "one", launcher=launcher), [])
+                for fact in (f"Phase: {phase}", "Gate: publication", f"Outcome: {outcome}",
+                             f"Delivery: {delivery}"):
+                    self.assertIn(fact, self.output)
+                self.assertNotIn("Approved tree:", self.output)
+        approved = dict(record, version=2, gate="none", outcome="in_progress",
+                        approval={"branch": "refs/heads/main", "tree": "c" * 40,
+                                  "paths_sha256": "d" * 64})
+        state.write_text(json.dumps(approved))
+        self.assertEqual(self.invoke("status", "one", launcher=launcher), [])
+        self.assertIn(f"Approved tree: {approved['approval']['tree']}", self.output)
         state.write_text(json.dumps(dict(record, phase="fake-secret")))
         self.assertEqual(self.invoke("status", "one", success=False, launcher=launcher), [])
         self.assertFalse(self.root.exists())
+
+    def test_profile_verification_rejects_policy_drift_before_podman(self):
+        config, launcher = self.copy_launcher()
+        for provider in ("openrouter", "openai"):
+            path = config / "profiles" / f"{provider}.jsonc"
+            original = json.loads(path.read_text())
+            policies = original["policies"]
+            for name, changes in (
+                ("missing", {"policies": policies[:-1]}),
+                ("extra", {"policies": [*policies, policies[-1]]}),
+                ("reordered", {"policies": [*policies[:2], policies[3], policies[2], *policies[4:]]}),
+                ("wrong provider", {"model": "other/" + original["model"]}),
+                ("legacy providers", {"enabled_providers": [provider]}),
+                ("experimental", {"experimental": {}}),
+            ):
+                with self.subTest(provider=provider, change=name):
+                    path.write_text(json.dumps({**original, **changes}))
+                    self.assertEqual(self.invoke("--profile", provider, "setup",
+                                                 success=False, launcher=launcher), [])
+                    self.assertIn("Invalid factory profile", self.error)
+                    self.assertFalse(self.root.exists())
 
     def test_invalid_input_has_no_side_effects(self):
         for args in (
@@ -557,7 +596,7 @@ class LauncherTests(unittest.TestCase):
             if local:
                 self.assertIn("--network=none", command)
                 self.assertIn(f"{self.source}/.git:/source:ro", mounts)
-            self.check_run(calls[calls.index(command) + 1:], ["mini"], name)
+            self.check_run(calls[calls.index(command) + 1:], ["mini", "--agent", "TechLead"], name)
             project = self.projects / name
             self.assertEqual(self.git(project, "rev-parse", "HEAD"), head)
             self.assertEqual(self.git(project, "remote"), b"")
@@ -580,29 +619,50 @@ class LauncherTests(unittest.TestCase):
 
 class ProfileTests(unittest.TestCase):
     def test_permissions_and_precedence(self):
-        profiles = []
+        profiles, policy_tails = [], []
         for provider in ("openrouter", "openai"):
             settings = json.loads((CONFIG / f"profiles/{provider}.jsonc").read_text())
-            self.assertEqual(settings["policies"], [
+            self.assertEqual(settings["policies"][:2], [
                 {"action": "provider.use", "resource": "*", "effect": "deny"},
                 {"action": "provider.use", "resource": provider, "effect": "allow"},
             ])
+            self.assertEqual(settings["instructions"], ["/workspace/AGENTS.md"])
+            self.assertIs(settings["formatter"], False)
+            self.assertIs(settings["snapshots"], False)
+            self.assertEqual(settings["agents"], {"build": {"disabled": True},
+                                                  "plan": {"disabled": True}})
             profiles.append(settings["permissions"])
+            policy_tails.append(settings["policies"][2:])
         self.assertEqual(*profiles)
+        self.assertEqual(*policy_tails)
 
         # Check last-match ordering for the profiles' simple wildcard rules.
-        def effect(action, resource):
-            return next((rule["effect"] for rule in reversed(profiles[0])
+        def effect(rules, action, resource):
+            return next((rule["effect"] for rule in reversed(rules)
                          if rule["action"] == action and fnmatchcase(resource, rule["resource"])), None)
 
         for path in (".env", "app/.env.local", ".env.example.bak", ".ssh/id_rsa",
                      "server.pem", "server.key", "credentials.json", "auth.json",
                      "/home/vscode/.local/share/opencode/.env.example"):
             with self.subTest(path=path):
-                self.assertEqual(effect("read", path), "deny")
-                self.assertEqual(effect("shell", f"cat {path}"), "deny")
+                self.assertEqual(effect(profiles[0], "read", path), "deny")
+                self.assertEqual(effect(profiles[0], "shell", f"cat {path}"), "deny")
         for path in (".env.example", "app/.env.example"):
-            self.assertEqual(effect("read", path), "allow")
-            self.assertEqual(effect("shell", f"cat {path}"), "allow")
-        for command in ("git push origin main", "git -C app push origin main"):
-            self.assertEqual(effect("shell", command), "deny")
+            self.assertEqual(effect(profiles[0], "read", path), "allow")
+            self.assertEqual(effect(profiles[0], "shell", f"cat {path}"), "allow")
+        self.assertEqual(effect(profiles[0], "execute", "anything"), "deny")
+        for resource in (
+            "shell:git push origin main", "shell:git -C app push origin main",
+            "edit:.factory/state.json", "edit:app/.factory/report.md",
+            "edit:.git/config", "edit:app/.git/config", "edit:.opencode",
+            "edit:app/.opencode/agents/QA.md", "edit:app/opencode.json", "edit:cli.jsonc",
+            "external_directory:/outside", "execute:anything", "browser_open:example.invalid",
+            "opencode_list_mcp_resources:all", "opencode_read_mcp_resource:fixture",
+        ):
+            with self.subTest(resource=resource):
+                self.assertEqual(effect(policy_tails[0], "tool.use", resource), "deny")
+        self.assertIsNone(effect(policy_tails[0], "tool.use", "edit:tests/.env.example"))
+        self.assertEqual(effect(policy_tails[0], "mcp.use", "fixture"), "deny")
+        guard = "/home/vscode/.config/opencode/plugins/secret-guard"
+        self.assertEqual(effect(policy_tails[0], "plugin.use", guard), "allow")
+        self.assertEqual(effect(policy_tails[0], "plugin.use", guard + "-lookalike"), "deny")

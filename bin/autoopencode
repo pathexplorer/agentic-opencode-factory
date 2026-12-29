@@ -183,10 +183,32 @@ model=$(python3 -I -c '
 import json, sys
 config = json.load(open(sys.argv[1]))
 provider = sys.argv[2]
-if config["policies"] != [
+expected = [
     {"action": "provider.use", "resource": "*", "effect": "deny"},
     {"action": "provider.use", "resource": provider, "effect": "allow"},
-] or not config["model"].startswith(provider + "/"):
+]
+def policy(action, resource, effect="deny"):
+    return {"action": action, "resource": resource, "effect": effect}
+
+expected += [policy("tool.use", resource) for resource in ("shell:git push *", "shell:git * push *")]
+for directory in (".factory", ".git", ".opencode"):
+    expected += [policy("tool.use", "edit:" + pattern) for pattern in (
+        directory, directory + "/*", "*/" + directory, "*/" + directory + "/*",
+    )]
+for filename in ("opencode.json", "opencode.jsonc", "cli.json", "cli.jsonc"):
+    expected += [policy("tool.use", "edit:" + filename), policy("tool.use", "edit:*/" + filename)]
+expected += [
+    policy("tool.use", "external_directory:*"),
+    policy("tool.use", "execute:*"),
+    policy("tool.use", "browser*:*"),
+    policy("tool.use", "opencode_list_mcp_resources:*"),
+    policy("tool.use", "opencode_read_mcp_resource:*"),
+    policy("mcp.use", "*"),
+    policy("plugin.use", "*"),
+    policy("plugin.use", "/home/vscode/.config/opencode/plugins/secret-guard", "allow"),
+]
+if (config["policies"] != expected or not config["model"].startswith(provider + "/")
+        or {"experimental", "enabled_providers", "disabled_providers"} & config.keys()):
     sys.exit(1)
 print(config["model"])
 ' "$settings" "$profile" 2>/dev/null) || die 'Invalid factory profile or Python 3 unavailable'
@@ -240,6 +262,7 @@ trap - EXIT HUP INT TERM
 home=/home/vscode
 dest=$home/.config/opencode
 args=(run --rm '--userns=keep-id:uid=1000,gid=1000' --http-proxy=false --pull=never
+    -e OPENCODE_CONFIG_PROJECT_DISABLE=1
     -v "$settings:$dest/opencode.jsonc:ro"
     -v "$config/AGENTS.md:$dest/AGENTS.md:ro"
     -v "$config/agents:$dest/agents:ro"
@@ -286,9 +309,9 @@ case $action in
 esac
 if [[ -z $prompt ]]; then
     args+=(-it)
-    launch=(mini --model "$model")
+    launch=(mini --agent TechLead --model "$model")
 else
-    launch=(run --auto --model "$model" "$prompt")
+    launch=(run --auto --agent TechLead --model "$model" "$prompt")
 fi
 exec podman "${args[@]}" -v "$project:/workspace:rw" -v "$assets/factory-git.py:$helper:ro" \
     -e "FACTORY_PROJECT=$name" -w /workspace "$image_id" bash -ec '

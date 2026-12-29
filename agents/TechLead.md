@@ -46,10 +46,19 @@ permissions:
     resource: "git rev-parse --verify HEAD"
     effect: allow
   - action: shell
+    resource: "git rev-parse --verify HEAD^{tree}"
+    effect: allow
+  - action: shell
     resource: "git --no-pager diff --no-ext-diff --no-textconv"
     effect: allow
   - action: shell
     resource: "git --no-pager diff --cached --no-ext-diff --no-textconv"
+    effect: allow
+  - action: shell
+    resource: "python3 -I /opt/factory-git.py review -- *"
+    effect: allow
+  - action: shell
+    resource: "python3 -I /opt/factory-git.py approve --branch * --head * --tree * -- *"
     effect: allow
 ---
 
@@ -167,3 +176,18 @@ Evaluate the findings using one of three outcomes:
    - Plan B (native cloud-primitive or official mechanism fallback)
    Then delegate to `@Architect`.
 3. **Fast-Track Maintenance**: For isolated fixes with no architectural impact, skip intake, feasibility, spec and Architect. Give `@Engineer` scoped instructions.
+4. **QA preparation**: Assign QA to review and prepare tests, docs and literal
+   `.env.example` files. Send dependency requests to an engineering role, then
+   return to QA preparation. After QA returns, inspect the selected changes,
+   including complete untracked files and tracked deletions. Stop on staged,
+   mixed or conflicting changes.
+5. **Authorize exact delivery**: Run `python3 -I /opt/factory-git.py review -- FILE ...`
+   with the literal project-relative paths. Approve only the reviewed candidate:
+   `python3 -I /opt/factory-git.py approve --branch REF --head HEAD_OR_UNBORN --tree TREE -- FILE ...`.
+   Take the values from `review`. Use separate shell calls and quote paths
+   containing spaces. Give QA a new, delivery-only assignment with the same
+   paths, approved tree ID and reviewed commit message. Only QA runs `finish`.
+6. **Verify**: Check helper `status`, `git rev-parse --verify HEAD` and
+   `git rev-parse --verify HEAD^{tree}`. Require `delivered` at live HEAD and
+   the approved tree. If delivery fails, follow the retry and manual-review
+   rules in `AGENTS.md`. Every new attempt requires fresh review and approval.

@@ -123,20 +123,42 @@ def revision(ref):
 
 
 def state():
-    branch = git("symbolic-ref", "-q", "HEAD", allowed=(0, 1)).strip().decode()
+    branch = os.fsdecode(git("symbolic-ref", "-q", "HEAD", allowed=(0, 1)).removesuffix(b"\n"))
     head = revision("HEAD")
     require(head or branch.startswith("refs/heads/"), "invalid HEAD")
     return branch, head
+
+
+def valid_oid(oid, length):
+    return (isinstance(oid, str) and len(oid) == length
+            and re.fullmatch("[0-9a-f]+", oid) and int(oid, 16))
+
+
+def validate_approval(approval, phase, gate, oid_length):
+    error = "invalid factory approval"
+    require(phase == "qa" and gate == "none" and isinstance(approval, dict)
+            and approval.keys() == {"branch", "tree", "paths_sha256"}, error)
+    branch, path_digest = approval["branch"], approval["paths_sha256"]
+    require(isinstance(branch, str) and branch.startswith("refs/heads/") and "\0" not in branch
+            and valid_oid(approval["tree"], oid_length)
+            and isinstance(path_digest, str) and re.fullmatch("[0-9a-f]{64}", path_digest), error)
+    try:
+        git("check-ref-format", os.fsencode(branch))
+    except ValueError:
+        raise ValueError(error) from None
 
 
 def validate(record, project):
     fields = {"version", "project", "phase", "gate", "outcome", "timestamp",
               "head", "checkpoint", "delivery"}
     error = "invalid factory state"
-    require(isinstance(record, dict) and record.keys() == fields, error)
-    require(type(record["version"]) is int and record["version"] == 1
-            and record["project"] == project and type(record["timestamp"]) is int
-            and 0 < record["timestamp"] < 10**11, error)
+    require(isinstance(record, dict) and type(record.get("version")) is int
+            and record["version"] in (1, 2), error)
+    if record["version"] == 2:
+        fields.add("approval")
+    require(record.keys() == fields, error)
+    require(record["project"] == project and type(record["timestamp"]) is int
+             and 0 < record["timestamp"] < 10**11, error)
     phase, gate, outcome = record["phase"], record["gate"], record["outcome"]
     require(phase in (*PHASES, "delivered"), error)
     if phase == "delivered":
@@ -150,13 +172,12 @@ def validate(record, project):
     checkpoint = record["checkpoint"]
     require(isinstance(checkpoint, str) and len(checkpoint) in (40, 64), error)
     for oid in (checkpoint, record["head"], record["delivery"]):
-        if oid is None:
-            continue
-        require(isinstance(oid, str) and len(oid) == len(checkpoint)
-                and re.fullmatch("[0-9a-f]+", oid) and int(oid, 16), error)
+        require(oid is None or valid_oid(oid, len(checkpoint)), error)
     require((record["delivery"] is not None) == (gate == "publication"), error)
     if phase == "delivered":
         require(record["head"] == record["delivery"], error)
+    if record.get("approval") is not None:
+        validate_approval(record["approval"], phase, gate, len(checkpoint))
 
 
 def unique_fields(pairs):
@@ -201,12 +222,15 @@ def load_progress(root, project):
 
 
 def report(record):
+    approval = record.get("approval")
+    approved_tree = approval["tree"] if approval else "none"
     return (
         f"# Factory progress: {record['project']}\n\n"
         f"- Phase: {record['phase']}\n- Gate: {record['gate']}\n"
         f"- Outcome: {record['outcome']}\n- Updated (Unix seconds): {record['timestamp']}\n"
         f"- HEAD: {record['head'] or 'unborn'}\n- Checkpoint: {record['checkpoint']}\n"
         f"- Delivery: {record['delivery'] or 'none'}\n"
+        + (f"- Approved tree: {approved_tree}\n" if record["version"] == 2 else "")
     )
 
 
@@ -218,6 +242,12 @@ def atomic_write(path, text):
             target.flush()
             os.fsync(target.fileno())
         os.replace(temp, path)
+        # Persist the rename before proceeding with a consumed approval.
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         Path(temp).unlink(missing_ok=True)
 
@@ -229,13 +259,17 @@ def check_reserved(head):
 
 
 def save_progress(record, **changes):
+    record.setdefault("approval", None)
+    record["version"] = 2
     record.update(changes, timestamp=int(time.time()))
     validate(record, os.environ["FACTORY_PROJECT"])
+    serialized = json.dumps(record, sort_keys=True) + "\n"
+    require(len(serialized.encode("utf-8")) <= MAX_STATE, "oversized factory state")
     check_reserved(revision("HEAD"))
     directory = ROOT / ".factory"
     directory.mkdir(mode=0o700, exist_ok=True)
     metadata(ROOT)
-    atomic_write(directory / "state.json", json.dumps(record, sort_keys=True) + "\n")
+    atomic_write(directory / "state.json", serialized)
     atomic_write(directory / "report.md", report(record))
 
 
@@ -549,14 +583,32 @@ def validate_candidate(work, tree_id, progress):
         save_progress(progress, outcome="passed")
 
 
-def finish(index, work, initial, requested, entries, before, message, progress):
-    branch, head = initial
-    require(branch.startswith("refs/heads/"), "delivery requires a local branch")
-    original = clean_index(index, head)
-    delivery_index = work / "delivery-index"
+def prepare_delivery(index, delivery_index, head, requested):
+    before, entries = snapshot(index, head, requested)
     seed(delivery_index, head)
     result = tree(delivery_index, entries, requested - entries.keys())
-    require(result != (revision(f"{head}^{{tree}}") if head else ""), "no delivery changes")
+    if head:
+        # A file/directory collision in the index can implicitly remove an entry.
+        changed = names(git("diff-tree", "--no-commit-id", "--name-only", "--no-renames",
+                            "-r", "-z", head, result))
+        require(changed <= requested, "candidate would change an unselected path")
+    else:
+        changed = entries.keys()
+    require(changed, "no delivery changes")
+    return before, result
+
+
+def checkpoint(ref, previous, initial, before, progress):
+    oid = commit(before, previous, "Factory checkpoint")
+    require(state() == initial, "HEAD changed during checkpoint")
+    advance(ref, oid, previous)
+    exclude_progress()
+    save_progress(progress, checkpoint=oid, approval=None)
+
+
+def finish(work, initial, requested, result, before, original, message, progress):
+    branch, head = initial
+    index = work / "index"
     validate_candidate(work, result, progress)
     inspect_project()
     require(state() == initial, "HEAD changed during validation")
@@ -569,7 +621,7 @@ def finish(index, work, initial, requested, entries, before, message, progress):
     target = lock.open("xb")
     try:
         with target:
-            target.write(delivery_index.read_bytes())
+            target.write((work / "delivery-index").read_bytes())
         save_progress(progress, gate="publication", outcome="pending", delivery=oid)
         require(state() == initial and clean_index(index, head) == original,
                 "HEAD or index changed before delivery")
@@ -582,12 +634,59 @@ def finish(index, work, initial, requested, entries, before, message, progress):
     save_progress(progress, phase="delivered", outcome="delivered", head=oid)
 
 
+def delivery_command(args, work, initial, requested, ref, previous, progress):
+    branch, head = initial
+    require(progress and previous and progress["checkpoint"] == previous,
+            "matching factory checkpoint required before delivery")
+    require(branch.startswith("refs/heads/"), "delivery requires a local branch")
+    require(progress["phase"] == "qa", "QA phase required before delivery")
+    baseline = head or "unborn"
+    path_digest = hashlib.sha256(records(sorted(requested, key=os.fsencode))).hexdigest()
+    approval = progress.get("approval")
+    if args.action == "finish":
+        require(approval, "delivery approval required")
+        require(approval["branch"] == branch and approval["paths_sha256"] == path_digest,
+                "delivery branch or paths do not match approval")
+    elif args.action == "approve":
+        require((args.branch, args.head) == (branch, baseline),
+                "branch or HEAD does not match review")
+    require(progress["gate"] == "none", "record QA phase after reviewing the previous gate")
+
+    index = work / "index"
+    delivery_index = work / "delivery-index"
+    original = clean_index(index, head)
+    before, result = prepare_delivery(index, delivery_index, head, requested)
+    if args.action == "approve":
+        require(result == args.tree, "candidate tree does not match review")
+    elif args.action == "finish":
+        require(result == approval["tree"], "candidate tree does not match approval")
+    require(clean_index(index, head) == original and state() == initial,
+            "branch, HEAD or index changed while preparing delivery")
+
+    if args.action == "review":
+        print(json.dumps({"project": progress["project"], "branch": branch,
+                          "head": baseline, "tree": result}, sort_keys=True))
+    elif args.action == "approve":
+        save_progress(progress, approval={"branch": branch, "tree": result, "paths_sha256": path_digest})
+    else:
+        # Clear approval durably before any checkpoint or validation work.
+        save_progress(progress, approval=None)
+        checkpoint(ref, previous, initial, before, progress)
+        finish(work, initial, requested, result, before, original, args.message, progress)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("checkpoint")
     commands.add_parser("status").add_argument("root", nargs="?", type=Path, default=ROOT)
     commands.add_parser("phase").add_argument("phase", choices=PHASES)
+    commands.add_parser("review").add_argument("paths", nargs="+")
+    approve = commands.add_parser("approve")
+    approve.add_argument("--branch", required=True)
+    approve.add_argument("--head", required=True)
+    approve.add_argument("--tree", required=True)
+    approve.add_argument("paths", nargs="+")
     delivery = commands.add_parser("finish")
     delivery.add_argument("-m", "--message", required=True)
     delivery.add_argument("paths", nargs="+")
@@ -609,6 +708,7 @@ def main():
     ref = f"refs/checkpoints/{ref_name}"
     if not META.is_dir():
         require(load_progress(ROOT, project) is None, "missing Git metadata")
+        require(args.action == "checkpoint", "checkpoint required")
     inspect_project()
     git("check-ref-format", ref)
     require(not git("symbolic-ref", "-q", ref, allowed=(0, 1)), "symbolic checkpoint ref")
@@ -624,27 +724,21 @@ def main():
         require(progress["head"] == (initial[1] or None), "HEAD changed since saved state")
     if args.action == "phase":
         require(progress, "checkpoint required before recording a phase")
-        save_progress(progress, phase=args.phase, gate="none", outcome="in_progress", delivery=None)
+        save_progress(progress, phase=args.phase, gate="none", outcome="in_progress",
+                      delivery=None, approval=None)
         return
     temp_parent = TEMP_PARENT.resolve()
     require(not temp_parent.is_relative_to(ROOT), "unsafe factory temporary directory")
     with tempfile.TemporaryDirectory(prefix="factory-", dir=temp_parent) as tmp:
         work = Path(tmp)
-        index = work / "index"
-        before, entries = snapshot(index, initial[1], requested)
-        oid = commit(before, previous, "Factory checkpoint")
-        require(state() == initial, "HEAD changed during checkpoint")
-        advance(ref, oid, previous)
-        exclude_progress()
-        if not progress:
-            progress = {"version": 1, "project": project, "head": initial[1] or None,
-                        "phase": "intake", "gate": "none", "outcome": "in_progress", "delivery": None}
-        progress["checkpoint"] = oid
-        if requested:
-            save_progress(progress, phase="qa", gate="none", outcome="in_progress", delivery=None)
-            finish(index, work, initial, requested, entries, before, args.message, progress)
-        else:
-            save_progress(progress)
+        if args.action == "checkpoint":
+            before, _ = snapshot(work / "index", initial[1], requested)
+            if not progress:
+                progress = {"project": project, "head": initial[1] or None,
+                            "phase": "intake", "gate": "none", "outcome": "in_progress", "delivery": None}
+            checkpoint(ref, previous, initial, before, progress)
+            return
+        delivery_command(args, work, initial, requested, ref, previous, progress)
 
 
 if __name__ == "__main__":

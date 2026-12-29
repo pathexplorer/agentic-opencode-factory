@@ -55,3 +55,4 @@ counterexamples and acceptance checks for the plan.
 # Handoff
 
 Return the completed `implementation_plan.md` path, any blocker or request to **@TechLead**. Never delegate.
+TechLead authorizes delivery after QA preparation; QA alone runs delivery.

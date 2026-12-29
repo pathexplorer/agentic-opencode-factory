@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { linkSync, mkdtempSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -31,6 +31,8 @@ async function setup(t) {
   assert.equal(guard.id, "factory-secret-guard")
   await guard.setup({ directory, tool: { hook: register }, permission: { hook: register } })
   return {
+    directory,
+    fixture,
     before: async (tool, input) => hooks["execute.before"]({ tool, input }),
     evaluate: async event => hooks.evaluate(event),
   }
@@ -82,4 +84,21 @@ test("ordinary files, templates and unrelated permission decisions stay unchange
       assert.deepEqual(event, original)
     }
   }
+})
+
+test("linked edit and patch targets are blocked without blocking ordinary reads or creation", async t => {
+  const { before, directory, fixture } = await setup(t)
+  symlinkSync("notes.txt", fixture("notes-link.txt"))
+  symlinkSync(".", fixture("parent-link"))
+  linkSync(join(directory, "notes.txt"), fixture("hard-link.txt"))
+  const blocked = /Operation blocked by factory workflow guard/
+
+  await assert.rejects(before("write", { filePath: "notes-link.txt" }), blocked)
+  await assert.rejects(before("edit", { filePath: "hard-link.txt" }), blocked)
+  await assert.rejects(before("write", { filePath: "parent-link/new.txt" }), blocked)
+  const mixed = "*** Begin Patch\n*** Add File: allowed.txt\n+allowed\n" +
+    "*** Update File: ordinary.txt\n*** Move to: parent-link/moved.txt\n@@\n-old\n+new\n*** End Patch"
+  await assert.rejects(before("apply_patch", { patchText: mixed }), blocked)
+  await before("read", { filePath: "notes-link.txt" })
+  await before("write", { filePath: "new-directory/ordinary.txt" })
 })

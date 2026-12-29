@@ -35,10 +35,11 @@ credentials, tool output or agent messages there. Leave progress untouched for
 read-only requests. Only `finish` may record delivery.
 
 1. Start every session: `oc-env-check`
-2. Before implementation: `oc-bootstrap`
-3. After code changes, run `oc-fix -- path/to/assigned.py` from the project root,
+2. Before implementation, engineering runs `oc-bootstrap`.
+3. After code changes, engineering runs `oc-fix -- path/to/assigned.py` from the project root,
    listing only assigned Python files. Skip `oc-fix` if none; run `oc-lint` as usual.
-4. Before completion in `/workspace`, QA uses `python3 -I /opt/factory-git.py finish -m "type: description" -- path/to/file ...` with reviewed literal task files. It checkpoints and runs `oc-precommit` then `oc-test` before a local commit. Never stage manually or push.
+4. Follow the preparation, approval and delivery handoffs below. Never stage
+   manually or push.
 
 # Safety
 
@@ -94,15 +95,30 @@ HEAD, report it and stop without dispatching or repeating `finish`.
    then reassigns Engineer to integrate them. Stay in `implementation`.
    Engineer runs `oc-fix` on assigned Python files if any, then runs `oc-lint`
    and returns files and results.
-3. After successful review TechLead assigns QA. QA owns tests and `finish`
-   with reviewed literal task files. Stop for manual review on staged changes,
-   mixed edits in a task file or conflicts.
-4. On `oc-precommit` or `oc-test` failure, QA returns the failing checks,
+3. After implementation review, TechLead assigns QA preparation. QA records
+   `phase qa`, prepares tests, docs and literal `.env.example` templates, and
+   returns the complete literal project-relative task paths, including deletions.
+   Engineering owns source, docstrings and dependencies, including dependencies
+   requested by QA. Stop for manual review on staged changes, mixed edits in a
+   task file or conflicts.
+4. TechLead inspects the full selected changes, including untracked files, and
+   runs `python3 -I /opt/factory-git.py review -- FILE ...`. TechLead authorizes
+   that candidate using the reported branch, HEAD and tree:
+   `python3 -I /opt/factory-git.py approve --branch REF --head HEAD_OR_UNBORN --tree TREE -- FILE ...`.
+   Only TechLead runs `review` and `approve`.
+5. TechLead gives QA a separate delivery-only assignment with the approved
+   tree ID, identical paths and reviewed commit message. QA runs
+   `python3 -I /opt/factory-git.py finish -m MESSAGE -- FILE ...` once, with no
+   edits or phase change during the assignment. `finish` runs `oc-precommit`
+   and `oc-test` on the approved candidate before committing locally.
+6. On `oc-precommit` or `oc-test` failure, QA returns the failing checks,
    category and suspected cause without raw output. TechLead updates
    `implementation_plan.md` and any affected `approved_spec.md` (Fast-Track:
    update scoped instructions) with the diagnosis and required fixes before
-   assigning Engineer corrections and repeating QA. Allow at most 3 retries
+   assigning Engineer corrections and repeating QA preparation. Every new
+   delivery attempt requires fresh review and approval. Allow at most 3 retries
    after the initial attempt, then stop for design review.
-5. QA and TechLead verify successful `finish` and status `delivered` matching
-   live HEAD before reporting checkpoint ref/hash, branch, commit and remaining
+7. QA and TechLead verify successful `finish`, status `delivered` matching
+   live HEAD, and `git rev-parse --verify HEAD^{tree}` matching the approved
+   tree before reporting checkpoint ref/hash, branch, commit and remaining
    changes. Passed gates alone cannot establish delivery. Never replay a commit.

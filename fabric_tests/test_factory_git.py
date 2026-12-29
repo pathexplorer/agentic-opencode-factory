@@ -168,18 +168,38 @@ class FactoryGitTests(unittest.TestCase):
             self.assertIn(error, result.stderr)
         return result
 
-    def invoke(self, *paths, error=None, **env):
-        args = ["finish", "-m", "test: deliver", "--", *paths] if paths else ["checkpoint"]
-        result = self.command(*args, error=error, **env)
+    def invoke(self, *, error=None, **env):
+        result = self.command("checkpoint", error=error, **env)
         if not error:
             self.assertIn(f"{REF} {self.git('rev-parse', REF).decode().strip()}", result.stderr)
+
+    def review(self, *paths):
+        return json.loads(self.command("review", "--", *paths).stdout)
+
+    def approve(self, review, *paths, error=None):
+        self.command("approve", "--branch", review["branch"], "--head", review["head"],
+                     "--tree", review["tree"], "--", *paths, error=error)
+
+    def authorize(self, *paths):
+        self.command("phase", "qa")
+        review = self.review(*paths)
+        self.approve(review, *paths)
+        return review
+
+    def finish(self, *paths, **kwargs):
+        return self.command("finish", "-m", "test: deliver", "--", *paths, **kwargs)
+
+    def delivery_state(self):
+        return (self.state.read_bytes(), self.report.read_bytes(), self.index.read_bytes(),
+                self.git("rev-parse", REF), self.git("rev-parse", "HEAD"))
 
     def progress(self, phase, gate="none", outcome="in_progress"):
         record = json.loads(self.state.read_text())
         self.assertEqual(set(record), {
             "version", "project", "phase", "gate", "outcome", "timestamp",
-            "head", "checkpoint", "delivery",
+            "head", "checkpoint", "delivery", "approval",
         })
+        self.assertEqual(record["version"], 2)
         self.assertEqual(record["checkpoint"], self.git("rev-parse", REF).decode().strip())
         report = self.report.read_text()
         for key, value in (("phase", phase), ("gate", gate), ("outcome", outcome)):
@@ -210,10 +230,14 @@ class FactoryGitTests(unittest.TestCase):
     def test_head_drift_blocks_mutation(self):
         self.baseline()
         self.invoke()
+        (self.repo / "task").write_text("candidate")
+        review = self.authorize("task")
         before = self.state.read_bytes(), self.report.read_bytes(), self.git("rev-parse", REF)
         self.git("commit", "--allow-empty", "-qm", "external")
         for args in (("checkpoint",), ("phase", "qa"), ("finish", "-m", "test", "--", "task")):
             self.command(*args, error="HEAD changed")
+        self.command("review", "--", "task", error="HEAD changed")
+        self.approve(review, "task", error="HEAD changed")
         self.assertEqual(before, (self.state.read_bytes(), self.report.read_bytes(),
                                   self.git("rev-parse", REF)))
         self.assertFalse(self.gates.exists())
@@ -222,21 +246,29 @@ class FactoryGitTests(unittest.TestCase):
         head = self.baseline()
         index = self.index.read_bytes()
         (self.repo / "task").write_text("candidate")
-        self.invoke("task", INTERRUPT="refs/heads/existing", error="interrupted after ref update")
+        self.invoke()
+        review = self.authorize("task")
+        self.finish("task", INTERRUPT="refs/heads/existing", error="interrupted after ref update")
         pending = self.progress("qa", "publication", "pending")
         self.assertEqual(pending["head"], head.decode().strip())
         self.assertEqual(pending["delivery"], self.git("rev-parse", "HEAD").decode().strip())
         self.assertEqual(self.index.read_bytes(), index)
         self.invoke(error="publication pending")
-        self.invoke("task", error="publication pending")
+        self.finish("task", error="publication pending")
+        self.command("phase", "qa", error="publication pending")
+        self.command("review", "--", "task", error="publication pending")
+        self.approve(review, "task", error="publication pending")
         self.assertEqual(self.progress("qa", "publication", "pending"), pending)
         self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit", "oc-test"])
 
     def test_interrupted_gate_is_not_replayed(self):
         head = self.baseline()
         (self.repo / "task").write_text("candidate")
-        self.invoke("task", STOP_AFTER_GATE="oc-precommit", error="interrupted before recording")
-        self.progress("qa", "oc-precommit", "running")
+        self.invoke()
+        self.authorize("task")
+        self.finish("task", STOP_AFTER_GATE="oc-precommit", error="interrupted before recording")
+        self.assertIsNone(self.progress("qa", "oc-precommit", "running")["approval"])
+        self.finish("task", error="delivery approval required")
         self.invoke()
         self.progress("qa", "oc-precommit", "running")
         self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit"])
@@ -244,14 +276,21 @@ class FactoryGitTests(unittest.TestCase):
 
     def test_invalid_state_preserves_evidence(self):
         self.baseline()
+        (self.repo / "task").write_text("candidate")
         self.invoke()
+        self.authorize("task")
         checkpoint = self.git("rev-parse", REF)
         report = self.report.read_bytes()
         valid = json.loads(self.state.read_text())
+        approval = valid["approval"]
         for bad in ("{", "x" * 4097, json.dumps(dict(valid, project="other")),
                     json.dumps(dict(valid, prompt="private prompt")),
                     json.dumps(dict(valid, phase="delivered")),
-                    json.dumps(dict(valid, checkpoint="0" * 40))):
+                    json.dumps(dict(valid, checkpoint="0" * 40)),
+                    json.dumps(dict(valid, version=1)),
+                    json.dumps(dict(valid, approval=dict(approval, branch="refs/heads/not valid"))),
+                    json.dumps(dict(valid, approval=dict(approval, paths_sha256="A" * 64))),
+                    json.dumps(dict(valid, approval=dict(approval, tree=approval["tree"][:12])))):
             with self.subTest(prefix=bad[:30]):
                 self.state.write_text(bad)
                 for action in ("checkpoint", "status"):
@@ -291,7 +330,10 @@ class FactoryGitTests(unittest.TestCase):
         self.assertFalse(self.index.exists())
         self.git("restore", "--source", REF + "^", "--worktree", "--", "task")
         self.assertEqual(task.read_bytes(), original)
-        self.invoke("task")
+        review = self.authorize("task")
+        self.assertEqual(review["head"], "unborn")
+        self.finish("task")
+        self.assertEqual(self.git("rev-parse", "HEAD^{tree}").decode().strip(), review["tree"])
         self.assertEqual(self.git("show", "HEAD:task"), original)
         self.assertEqual(self.git("rev-list", "--count", "HEAD"), b"1\n")
 
@@ -305,7 +347,8 @@ class FactoryGitTests(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.index.read_bytes(), before)
         self.assertEqual(self.git("show", REF + ":task"), b"unstaged")
-        self.invoke("task", error="staged changes")
+        self.command("phase", "qa")
+        self.command("review", "--", "task", error="staged changes")
         self.assertEqual(self.index.read_bytes(), before)
         self.assertEqual(self.git("show", ":task"), b"staged")
         self.assertEqual(task.read_text(), "unstaged")
@@ -325,16 +368,18 @@ class FactoryGitTests(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.git("ls-tree", "-r", "--name-only", REF).splitlines(),
                          [b".env.example", b".gitignore", b"other", b"task"])
+        self.command("phase", "qa")
         for name in ("config.txt", "notes"):
-            self.invoke(name, error="possible credential")
-        self.invoke("ignored", error="ignored delivery path")
+            self.command("review", "--", name, error="possible credential")
+        self.command("review", "--", "ignored", error="ignored delivery path")
         self.assertFalse(self.gates.exists())
 
     def test_unsafe_paths(self):
         self.baseline()
         for name in (".", "../task", "/task", "*.py", ":(glob)task", ".git/config", ".env"):
             with self.subTest(name=name):
-                self.invoke(name, error="literal project-relative")
+                self.command("review", "--", name, error="literal project-relative")
+                self.finish(name, error="literal project-relative")
         (self.repo / "outside").symlink_to(self.home / "gates")
         self.invoke(error="path escapes")
         (self.repo / "nested/.git").mkdir(parents=True)
@@ -348,9 +393,19 @@ class FactoryGitTests(unittest.TestCase):
         (self.repo / "task").write_text("update")
         (self.repo / "new file").write_text("new")
         (self.repo / "obsolete").unlink()
-        (self.repo / "other").write_text("unrelated")
         (self.repo / "extra").write_text("untracked")
-        self.invoke("task", "new file", "obsolete")
+        self.invoke()
+        self.command("phase", "qa")
+        before = self.delivery_state()
+        review = self.review("task", "new file", "obsolete")
+        self.assertEqual(self.delivery_state(), before)
+        self.assertEqual((review["project"], review["branch"], review["head"]),
+                         ("sample", "refs/heads/existing", head.decode().strip()))
+        self.approve(review, "obsolete", "new file", "task")
+        self.assertFalse(self.gates.exists())
+        (self.repo / "other").write_text("unrelated")
+        self.finish("new file", "task", "obsolete")
+        self.assertEqual(self.git("rev-parse", "HEAD^{tree}").decode().strip(), review["tree"])
         self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit", "oc-test"])
         self.assertEqual(self.git("rev-parse", "HEAD^"), head)
         self.assertEqual(self.git("branch", "--show-current"), b"existing\n")
@@ -368,20 +423,115 @@ class FactoryGitTests(unittest.TestCase):
                 self.invoke()
             record = self.progress("delivered", "publication", "delivered")
             self.assertEqual((record["head"], record["delivery"]), (delivery, delivery))
+            self.assertIsNone(record["approval"])
             self.assertEqual(self.git("ls-tree", "HEAD", "--", ".factory"), b"")
             self.assertEqual(self.git("ls-tree", REF, "--", ".factory"), b"")
         for name in (".factory/state.json", ".factory/report.md"):
-            self.invoke(name, error="literal project-relative")
+            self.finish(name, error="literal project-relative")
         self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit", "oc-test"])
+
+    def test_delivery_requires_checkpoint_phase_and_approval(self):
+        self.baseline()
+        (self.repo / "task").write_text("candidate")
+        self.command("review", "--", "task", error="matching factory checkpoint required")
+        self.invoke()
+        self.command("review", "--", "task", error="QA phase required")
+        self.command("phase", "qa")
+        before = self.delivery_state()
+        self.review("task")
+        self.finish("task", error="delivery approval required")
+        self.assertEqual(self.delivery_state(), before)
+        self.assertFalse(self.gates.exists())
+
+    def test_stale_review_and_approval_leave_delivery_state_unchanged(self):
+        self.baseline()
+        task = self.repo / "task"
+        task.write_text("candidate")
+        self.invoke()
+        self.command("phase", "qa")
+        review = self.review("task")
+        before = self.delivery_state()
+        wrong_tree = self.git("rev-parse", "HEAD^{tree}").decode().strip()
+        self.approve(dict(review, tree=wrong_tree), "task", error="candidate tree does not match review")
+        self.assertEqual(self.delivery_state(), before)
+        task.write_text("changed after review")
+        self.approve(review, "task", error="candidate tree does not match review")
+        self.assertEqual(self.delivery_state(), before)
+        self.git("branch", "alternate")
+        self.git("symbolic-ref", "HEAD", "refs/heads/alternate")
+        self.approve(review, "task", error="branch or HEAD does not match review")
+        self.assertEqual(self.delivery_state(), before)
+
+        self.git("symbolic-ref", "HEAD", review["branch"])
+        task.write_text("candidate")
+        self.approve(review, "task")
+        before = self.delivery_state()
+        task.write_text("changed after approval")
+        self.finish("task", error="candidate tree does not match approval")
+        self.assertEqual(self.delivery_state(), before)
+        task.write_text("candidate")
+        original_mode = task.stat().st_mode & 0o777
+        task.chmod(original_mode ^ 0o100)
+        self.finish("task", error="candidate tree does not match approval")
+        self.assertEqual(self.delivery_state(), before)
+        task.chmod(original_mode)
+        # An unchanged selected file gives the same tree but a different literal path set.
+        self.assertEqual(self.review("task", "other")["tree"], review["tree"])
+        self.finish("task", "other", error="branch or paths do not match approval")
+        self.assertEqual(self.delivery_state(), before)
+        self.git("symbolic-ref", "HEAD", "refs/heads/alternate")
+        self.finish("task", error="branch or paths do not match approval")
+        self.assertEqual(self.delivery_state(), before)
+        self.assertFalse(self.gates.exists())
+
+    def test_phase_and_checkpoint_clear_unused_approval(self):
+        self.baseline()
+        (self.repo / "task").write_text("candidate")
+        self.invoke()
+        for action in (("phase", "qa"), ("checkpoint",)):
+            with self.subTest(action=action):
+                review = self.authorize("task")
+                self.assertEqual(self.progress("qa")["approval"]["tree"], review["tree"])
+                self.command(*action)
+                self.assertIsNone(self.progress("qa")["approval"])
+                before = self.delivery_state()
+                self.finish("task", error="delivery approval required")
+                self.assertEqual(self.delivery_state(), before)
+        self.assertFalse(self.gates.exists())
+
+    def test_legacy_qa_state_has_no_delivery_approval(self):
+        self.baseline()
+        (self.repo / "task").write_text("candidate")
+        self.invoke()
+        self.command("phase", "qa")
+        legacy = self.progress("qa")
+        del legacy["approval"]
+        legacy["version"] = 1
+        self.state.write_text(json.dumps(legacy))
+        before = self.delivery_state()
+        status = self.command("status").stdout
+        self.assertIn("Phase: qa", status)
+        self.assertNotIn("Approved tree:", status)
+        self.finish("task", error="delivery approval required")
+        self.assertEqual(self.delivery_state(), before)
+        self.assertFalse(self.gates.exists())
+        review = self.review("task")
+        self.approve(review, "task")
+        self.assertEqual(self.progress("qa")["approval"]["tree"], review["tree"])
 
     def test_failed_gates_and_changed_worktree(self):
         head = self.baseline()
         before = self.index.read_bytes()
         (self.repo / "task").write_text("candidate")
+        self.invoke()
         for gate in ("oc-precommit", "oc-test"):
             self.gates.write_text("")
-            self.invoke("task", FAIL=gate, error=gate)
-            self.progress("qa", gate, "failed")
+            self.authorize("task")
+            self.finish("task", FAIL=gate, error=gate)
+            self.assertIsNone(self.progress("qa", gate, "failed")["approval"])
+            evidence = self.delivery_state()
+            self.finish("task", error="delivery approval required")
+            self.assertEqual(self.delivery_state(), evidence)
             self.invoke()
             self.progress("qa", gate, "failed")
             expected = ["oc-precommit"] if gate == "oc-precommit" else ["oc-precommit", "oc-test"]
@@ -390,11 +540,13 @@ class FactoryGitTests(unittest.TestCase):
             self.assertEqual(self.git("rev-parse", "HEAD"), head)
             self.assertEqual(self.index.read_bytes(), before)
         for gate in ("oc-bootstrap", "oc-precommit", "oc-test"):
-            self.invoke("task", MUTATE=gate, error="candidate changed")
+            self.authorize("task")
+            self.finish("task", MUTATE=gate, error="candidate changed")
             self.progress("qa", "oc-precommit" if gate == "oc-bootstrap" else gate, "failed")
             self.assertEqual(self.git("rev-parse", "HEAD"), head)
             self.assertEqual(self.index.read_bytes(), before)
-        self.invoke("task", LIVE_MUTATE="1", error="project changed")
+        self.authorize("task")
+        self.finish("task", LIVE_MUTATE="1", error="project changed")
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.index.read_bytes(), before)
 
@@ -412,7 +564,9 @@ class FactoryGitTests(unittest.TestCase):
         )
         grep.chmod(0o700)
 
-        result = self.command("finish", "-m", "test: deliver", "--", "task", error="oc-precommit")
+        self.invoke()
+        self.authorize("task")
+        result = self.finish("task", error="oc-precommit")
 
         self.assertIn("Could not complete the shebang scan.", result.stderr)
         self.progress("qa", "oc-precommit", "failed")
@@ -425,15 +579,19 @@ class FactoryGitTests(unittest.TestCase):
         index = self.index.read_bytes()
         (self.repo / "task").write_text("update")
         (self.repo / "live-only").write_text("dependency")
-        self.invoke("task", FAIL="oc-bootstrap", error="oc-bootstrap")
+        self.invoke()
+        self.authorize("task")
+        self.finish("task", FAIL="oc-bootstrap", error="oc-bootstrap")
         self.progress("qa", "oc-precommit", "failed")
         self.assertFalse(self.gates.exists())
-        self.invoke("task", NEEDS="live-only", TMPDIR=str(self.repo), PYTHONPATH=str(self.repo),
+        self.authorize("task")
+        self.finish("task", NEEDS="live-only", TMPDIR=str(self.repo), PYTHONPATH=str(self.repo),
                     UV_PROJECT_ENVIRONMENT=str(self.repo / ".venv"), error="oc-test")
         self.progress("qa", "oc-test", "failed")
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.index.read_bytes(), index)
-        self.invoke("task", "live-only", NEEDS="live-only")
+        self.authorize("task", "live-only")
+        self.finish("task", "live-only", NEEDS="live-only")
         self.assertEqual(self.git("show", "HEAD:live-only"), b"dependency")
 
     def test_native_boundary_applies_to_bootstrap_and_both_gates(self):
@@ -442,7 +600,9 @@ class FactoryGitTests(unittest.TestCase):
         sibling.write_text("external")
         live = self.repo / "other"
         (self.repo / "task").write_text("update")
-        self.invoke("task", BOUNDARY=os.pathsep.join(map(str, (live, sibling))))
+        self.invoke()
+        self.authorize("task")
+        self.finish("task", BOUNDARY=os.pathsep.join(map(str, (live, sibling))))
         self.assertEqual(live.read_text(), "original")
         self.assertEqual(sibling.read_text(), "external")
         self.assertEqual(self.gates.read_text().splitlines(), ["oc-precommit", "oc-test"])
@@ -453,7 +613,9 @@ class FactoryGitTests(unittest.TestCase):
         archive = self.home / "example.whl"
         archive.write_text("external archive")
         (self.repo / "requirements.txt").write_text(f"example @ {archive.as_uri()}\n")
-        self.invoke("requirements.txt", EXTERNAL_REQUIREMENT="1", error="PermissionError")
+        self.invoke()
+        self.authorize("requirements.txt")
+        self.finish("requirements.txt", EXTERNAL_REQUIREMENT="1", error="PermissionError")
         self.progress("qa", "oc-precommit", "failed")
         self.assertFalse(self.gates.exists())
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
@@ -463,8 +625,9 @@ class FactoryGitTests(unittest.TestCase):
         head = self.baseline()
         index = self.index.read_bytes()
         (self.repo / "task").write_text("update")
-        result = self.command("finish", "-m", "test: deliver", "--", "task",
-                              FAIL_LANDLOCK="1", error="Landlock set no-new-privileges")
+        self.invoke()
+        self.authorize("task")
+        result = self.finish("task", FAIL_LANDLOCK="1", error="Landlock set no-new-privileges")
         self.assertNotIn("private gate output", result.stderr)
         self.progress("qa", "oc-precommit", "failed")
         self.assertFalse(self.gates.exists())
@@ -485,7 +648,9 @@ class FactoryGitTests(unittest.TestCase):
         task = self.repo / "task"
         task.write_bytes(b"raw\r\n")
         task.chmod(0o755)
-        self.invoke("task", "obsolete", PROBE="1")
+        self.invoke()
+        self.authorize("task", "obsolete")
+        self.finish("task", "obsolete", PROBE="1")
         self.assertEqual(self.git("show", "HEAD:task"), b"raw\r\n")
         self.assertTrue(self.git("ls-tree", "HEAD", "task").startswith(b"100755 "))
 
@@ -502,12 +667,15 @@ class FactoryGitTests(unittest.TestCase):
         link.unlink()
         link.symlink_to("target")
         (self.repo / "task").write_text("update")
-        self.invoke("task", error="escaping candidate symlink")
+        self.invoke()
+        self.authorize("task")
+        self.finish("task", error="escaping candidate symlink")
         self.progress("qa", "oc-precommit", "failed")
         self.assertFalse(self.gates.exists())
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
         self.assertEqual(self.index.read_bytes(), index)
-        self.invoke("task", "nested/link")
+        self.authorize("task", "nested/link")
+        self.finish("task", "nested/link")
         self.assertEqual(self.git("show", "HEAD:nested/link"), b"target")
 
     def test_ref_races_preserve_competing_update(self):
@@ -518,7 +686,9 @@ class FactoryGitTests(unittest.TestCase):
         (self.repo / "task").write_text("candidate")
         self.invoke(RACE=REF, WINNER=head.decode().strip(), error="update-ref failed")
         self.assertEqual(self.git("rev-parse", REF), head)
-        self.invoke("task", RACE="refs/heads/existing", WINNER=checkpoint.decode().strip(),
+        self.invoke()
+        self.authorize("task")
+        self.finish("task", RACE="refs/heads/existing", WINNER=checkpoint.decode().strip(),
                     error="update-ref failed")
         self.assertEqual(self.git("rev-parse", "HEAD"), checkpoint)
         self.assertEqual(self.index.read_bytes(), before)

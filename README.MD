@@ -112,11 +112,11 @@ autoopencode --profile openai clone https://github.com/example/project.git anoth
 autoopencode --profile openai resume another-copy
 ```
 
-Each project command opens `opencode --standalone mini --model MODEL` with
+Each project command opens `opencode --standalone mini --agent TechLead --model MODEL` with
 interactive permission prompts. V2.6.7 accepts `--model` in `mini` and `run`
 but rejects it in the full UI. Each profile allows only its selected provider
 to prevent silent fallback. Append `run "PROMPT"` for a single
-`opencode --standalone run --auto --model MODEL` task. Supply one nonempty prompt, starting
+`opencode --standalone run --auto --agent TechLead --model MODEL` task. Supply one nonempty prompt, starting
 with a character other than `-`. The launcher accepts no extra flags. Names
 start with an ASCII letter or digit and use up to 128 letters, digits, dots,
 underscores or hyphens. `clone` defaults to the URL basename without `.git`.
@@ -128,8 +128,10 @@ the proposed verdict and scope in the prompt.
 Project commands build the image if it is missing. If the local image is stale
 or has no freshness label, they stop before creating or importing a project.
 
-**Import trusted repositories only.** Project instructions, plugins, configuration
-and code can change behavior and access the network and shared factory credentials.
+**Import trusted repositories only.** The factory suppresses project OpenCode
+configuration and plugin discovery while retaining project `AGENTS.md` guidance.
+Role permissions govern model tools; trusted project code and live engineering
+tools still run with the container user's filesystem and network access.
 `from` imports committed HEAD only, excluding uncommitted changes and untracked
 files. Both imports clone independently, remove `origin` and leave the source
 untouched. Use public HTTPS URLs without credentials. Failed imports can leave
@@ -148,8 +150,8 @@ with unrelated working changes.
 The helper reserves `.factory/` and adds it to `.git/info/exclude`. Private,
 atomically replaced `.factory/state.json` is authoritative; `report.md` is a
 derived copy that may lag after a crash. Status regenerates the display from
-JSON. These files contain only project name, version, phase, last gate and
-outcome, timestamp and Git IDs. They contain no prompts or command output.
+JSON. These files contain progress and delivery approval metadata, including Git
+IDs. They contain no prompts or command output.
 This applies to factory progress files only; OpenCode has its own session data.
 
 Inside `/workspace`, inspect `python3 -I /opt/factory-git.py status`, existing
@@ -194,15 +196,30 @@ git log --oneline -5 refs/checkpoints/demo
 git show refs/checkpoints/demo~1:src/app.py > /tmp/recovered-app.py
 ```
 
-QA reviews the complete contents of each task file, including tests and
-deletions, then runs this command from `/workspace` with literal relative paths:
+QA first prepares tests, docs and literal `.env.example` templates, records the
+`qa` phase, and returns all task paths, including deletions. Engineering owns
+source, docstrings and dependencies, including dependencies requested by QA.
+
+TechLead inspects the full selected changes, including complete untracked files,
+then reviews and approves the exact candidate from `/workspace`. Use the same
+literal project-relative file paths for both commands, and substitute the
+branch, HEAD (or unborn marker), and tree ID reported by `review`:
+
+```sh
+python3 -I /opt/factory-git.py review -- src/app.py tests/test_app.py
+python3 -I /opt/factory-git.py approve --branch REF --head HEAD_OR_UNBORN --tree TREE -- src/app.py tests/test_app.py
+```
+
+In a separate delivery-only assignment, QA takes the reviewed message, tree ID
+and identical paths. QA makes no edits or phase change and runs:
 
 ```sh
 python3 -I /opt/factory-git.py finish -m "fix: handle empty input" -- src/app.py tests/test_app.py
 ```
 
-`finish` requires a clean index and a local branch. It checkpoints the project,
-then builds a temporary candidate from HEAD and the listed paths. It provisions
+`finish` requires a clean index, a local branch, and current approval for the
+exact path set and candidate tree. An accepted attempt consumes approval.
+`finish` checkpoints the project and provisions
 a fresh Python environment from the candidate's dependency inputs and runs
 `oc-precommit` and `oc-test` there, in that order. The live `.venv` and unlisted
 worktree edits are unavailable to QA. Dependencies must be available to the
@@ -211,7 +228,9 @@ fresh environment; `finish` stops if setup fails.
 The host Linux kernel must expose Landlock ABI 3 or later to the rootless
 container. Landlock restricts filesystem access during setup and both gates;
 `finish` stops if it cannot apply the rules. After both gates pass, it rechecks
-the live snapshot and Git state, then commits the validated tree locally.
+the live snapshot and Git state, then commits the validated tree locally. QA and
+TechLead confirm `delivered` matches live HEAD and
+`git rev-parse --verify HEAD^{tree}` matches the approved tree.
 Unrelated edits remain in place. Run `autoopencode rebuild` to pick up updated
 validation scripts.
 
@@ -306,6 +325,17 @@ podman run --rm --network=none --pull=never \
   opencode-automation-base python3 -I /probe.py --solo-config /solo
 ```
 
+### Factory role and delivery acceptance check
+
+```sh
+TMPDIR=/tmp/opencode python3 -B fabric_tests/offline_roles.py
+```
+
+The probe runs both profiles on OpenCode 2.6.7 in disposable, network-disabled
+containers. It exercises the real TechLead and child sessions under `--auto`
+and compares the delivered tree with TechLead's approval. It uses a loopback
+provider and fixture gates under Landlock, so it needs no provider login.
+
 ## Repository Structure
 
 ```
@@ -397,7 +427,7 @@ oc-bootstrap
 oc-fix -- path/to/assigned.py && oc-lint
 # If there are no assigned Python files, run only oc-lint
 
-# 4. QA runs finish with reviewed files (see Local recovery and QA delivery)
+# 4. QA prepares; TechLead reviews and approves; QA runs finish separately
 ```
 
 ---
@@ -410,10 +440,10 @@ Subagents inherit the parent session model. Both profiles use these roles:
 
 | Agent | Role |
 |---|---|
-| **TechLead** | Primary orchestrator. Validates requirements, challenges assumptions, runs feasibility gates, delegates execution. Never writes code. |
+| **TechLead** | Primary orchestrator. Validates requirements, runs feasibility gates, delegates work, and reviews and approves the exact delivery candidate. |
 | **Architect** | Reads `approved_spec.md`, produces `implementation_plan.md`. Focuses on system design and module boundaries. |
-| **Engineer** | Implements core modules based on the architecture plan. Runs lint before handoff. |
-| **QA** | Writes tests, runs `finish` for local delivery and returns results or a concise diagnosis to TechLead. |
+| **Engineer** | Owns source, docstrings and dependency files. Runs lint before handoff. |
+| **QA** | Prepares tests, docs and literal `.env.example` templates, then runs `finish` in a delivery-only assignment after approval. |
 | **Utility Engineer** | Fast boilerplate generation: Pydantic schemas, wrappers, helpers. |
 
 ---
@@ -423,9 +453,8 @@ Subagents inherit the parent session model. Both profiles use these roles:
 Permissions restrict launch targets. Sequencing relies on `AGENTS.md`: only
 TechLead assigns work, one child at a time, and reviews each explicit return.
 TechLead may edit `approved_spec.md` and `implementation_plan.md`; Architect
-may edit `implementation_plan.md`. Both roles use native OpenCode shell
-allowlists for their environment and phase checks, with Git inspection
-commands available to TechLead.
+may edit `implementation_plan.md`. Both profiles use native OpenCode role
+allowlists and shared policies. The factory guard rejects linked mutation paths.
 
 - **Full feature:** TechLead confirms intake, checks feasibility and stops on
   `NO-GO`. After user approval, TechLead writes `approved_spec.md`, assigns
@@ -436,12 +465,15 @@ commands available to TechLead.
 On either route, Engineer can pause and return boilerplate requirements.
 TechLead assigns Utility Engineer, reviews its files and `oc-fix` result,
 then reassigns Engineer to integrate and follow the validation step above.
-After implementation review TechLead assigns QA to write tests and run `finish`.
+After implementation review, TechLead assigns QA preparation, reviews and
+approves the returned candidate, then assigns QA delivery separately.
 For precommit or test failures, TechLead updates the plan and affected spec
 or Fast-Track instructions with QA's diagnosis before assigning fixes and
-repeating QA. After 3 retries beyond the initial attempt, stop for design review.
+repeating QA preparation, review and approval. After 3 retries beyond the
+initial attempt, stop for design review.
 
-Delivery requires successful `finish` and `delivered` matching live HEAD.
+Delivery requires successful `finish`, `delivered` matching live HEAD, and a
+HEAD tree matching TechLead's approval.
 Never repeat an existing delivery. Missing or ambiguous returns, invalid state,
 HEAD drift, Git/helper errors or pending publication require manual review.
 

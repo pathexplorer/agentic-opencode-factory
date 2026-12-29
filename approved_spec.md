@@ -1,4 +1,61 @@
-# Stage 10A: detect stale factory images — GO
+# Factory role enforcement and delivery approval — GO WITH CHANGES
+
+## Goal and scope
+
+Implement item 2 of `docs/devlog/S-20261229-ajwsql.md`. Keep TechLead in
+charge of the assignment and delivery decision. QA prepares tests, docs and
+literal `.env.example` templates, and executes local delivery after approval.
+Engineers own implementation, including docstrings, and dependency configuration
+such as `pyproject.toml` and `uv.lock`. They cannot approve or execute delivery.
+QA cannot edit implementation or approve its own delivery. Only TechLead can
+delegate and authorize delivery; TechLead does not execute `finish`.
+
+The current workflow tells roles what to do, but both profiles inherit a broad
+tool allow rule for engineering and QA, and `finish` accepts a candidate
+without recording TechLead's approval. Leaving that in place permits accidental
+role violations and unapproved local delivery during an unattended run.
+
+## Acceptance
+
+- After QA returns its edits, TechLead reviews and approves the exact literal
+  paths and candidate Git tree. Approval is bound to the project, branch, HEAD,
+  path set and tree. The existing helper rejects missing, stale or mismatched
+  approval before validation or publication. Changes to HEAD or the candidate
+  require fresh approval. Unrelated paths must remain outside the approved tree,
+  and normal recovery must still stop on pending publication.
+- QA alone runs `finish`; it validates and publishes the approved tree locally
+  through the existing Landlock gate and Git publication path. TechLead verifies
+  the result. Approval is not an OpenCode session finalization or permission
+  prompt. QA cannot modify the candidate between approval and delivery. Keep
+  failure recovery and one assignment at a time.
+- Both provider profiles enforce the split through OpenCode V2 under `--auto`.
+  Cover all five roles and legitimate handoffs; verify representative edit,
+  command and indirect tool denials, approval by TechLead, and successful
+  delivery by QA. Keep the placeholder template exception. Use global V2 policy
+  for shared hard denials such as direct pushes; update the launcher's exact
+  provider verification and its tests when adding those policies.
+- Keep the documented trusted-project, one-writer model. This protects the
+  factory workflow through its normal tool entry points; it is not OS-level
+  isolation from malicious code running as the same container user.
+
+## Feasibility gates
+
+1. **VERIFIED:** OpenCode V2 documents per-agent ordered
+   [permissions](https://opencode.ai/docs/permissions) and global hard-deny
+   [policies](https://opencode.ai/docs/policies). The factory already uses the
+   former for planning and delegation, has an offline provider fixture, and
+   materializes and validates a candidate Git tree before publication.
+2. **LIKELY:** Extend the existing helper and role permissions without a new
+   daemon or dependency. Highest risks: indirect shell authority, an approval
+   surviving candidate drift, breaking existing phase recovery or provider
+   checks, and blocking required QA/Engineer work. Test effective behavior
+   under `--auto`, not only permission-file declarations.
+3. **VERIFIED baseline:** If runtime role enforcement cannot be verified,
+   keep the documented trusted, one-writer workflow and pause for explicit
+   manual review. Do not treat a chat instruction, `ask` under `--auto`, or the
+   existing QA phase marker as an enforced approval.
+
+## Previous stage: detect stale factory images — GO
 
 ## Goal and acceptance
 
