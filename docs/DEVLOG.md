@@ -4,7 +4,7 @@
 > Append-only history. One file per finalized session in `devlog/`.
 > Current truth lives in `README.md`, `TRD.md` and the code — not here.
 
-Finalized: 9 · drafts: 0 · decisions: 18
+Finalized: 10 · drafts: 0 · decisions: 21
 
 | ID | Date | Status | Title | Branch | Commits | Decisions |
 |---|---|---|---|---|---|---|
@@ -17,3 +17,4 @@ Finalized: 9 · drafts: 0 · decisions: 18
 | [S-20261227-trjhu3](devlog/S-20261227-trjhu3.md) | 2026-12-27 | done | Enforce factory planning boundaries and share invariant audits | main | `d537e2f`, `719c028`, `422ea39` | [D-0014](decisions/D-0014-restrict-planning-role-permissions.md), [D-0015](decisions/D-0015-stop-unattended-unconfirmed-full-feature-runs.md), [D-0016](decisions/D-0016-share-invariant-audit-through-review-only-sync.md) |
 | [S-20261227-qqll3q](devlog/S-20261227-qqll3q.md) | 2026-12-27 | done | Complete the Stage 10C audit benchmark and defer automatic hooks | main | `e6d48e3` | [D-0017](decisions/D-0017-keep-automatic-audit-context-hooks-disabled.md) |
 | [S-20261227-cmuwgi](devlog/S-20261227-cmuwgi.md) | 2026-12-27 | done | Deliver Astra in the Stage 11 factory exercise | main | — | [D-0018](decisions/D-0018-require-offline-adk-for-astra.md) |
+| [S-20261229-ajwsql](devlog/S-20261229-ajwsql.md) | 2026-12-29 | done | Harden standalone OpenCode and prioritize factory reliability improvements | main | — | [D-0019](decisions/D-0019-standalone-policies-and-secret-guard.md), [D-0020](decisions/D-0020-standalone-review-tool-allowlists.md), [D-0021](decisions/D-0021-standalone-cloud-approvals.md) |
